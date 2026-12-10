@@ -1625,43 +1625,52 @@ def build_optimal_sgp_parlay(singles: list[dict], stake_units: float = 0.25) -> 
 # Zero-Hallucination 7-Beat Narration Generator & Verifier
 # ---------------------------------------------------------------------------
 
+PRIMETIME_COMMENT_CTA_BEAT = (
+    "Screenshot the full five-leg card and quarter-unit parlay—which leg sells tonight? "
+    "Drop yours in the comments, and run the full Excel model from my channel page."
+)
+
+
+def spotlight_slot_label(reason: str) -> str:
+    r = (reason or "").strip()
+    mapping = {
+        "Thursday Night Football": "TNF",
+        "Monday Night Football": "MNF",
+        "Sunday Night Football": "SNF",
+        "Sunday Game of the Week": "GOTW",
+        "Sunday International / Early Standalone": "INTL",
+        "Postseason (SB)": "Super Bowl",
+        "Postseason (CON)": "Conference",
+        "Postseason (DIV)": "Divisional",
+        "Postseason (WC)": "Wild Card",
+        "Saturday Standalone": "Saturday",
+    }
+    if r in mapping:
+        return mapping[r]
+    return r.split()[0] if r else "Primetime"
+
+
 def build_primetime_fallback_segments(payload: dict) -> list[str]:
-    matchup_spoken = payload["matchup_spoken"]
-    wx = payload["weather"]
+    away_nick = team_nickname(str(payload.get("away_team", "")))
+    home_nick = team_nickname(str(payload.get("home_team", "")))
+    slot_label = payload.get("slot_label") or spotlight_slot_label(str(payload.get("spotlight_reason", "")))
     singles = payload["singles"]
-    parlay = payload.get("parlay")
+    q_count = payload.get("quote_count")
 
-    if wx["is_indoor"]:
-        wx_phrase = f"indoors at {wx['venue']} with zero wind drag"
+    if q_count:
+        beat1 = f"{away_nick} versus {home_nick} {slot_label}: {int(q_count)} lines scanned, five edges locked."
     else:
-        wx_phrase = f"at {wx['venue']} with {wx['wind_mph']:.0f} mile-per-hour wind and {wx['temp_f']} degrees"
-
-    out_list = payload.get("out_players_summary", [])
-    inj_phrase = f" with {out_list[0]} ruled out" if out_list else ""
-    beat1 = (
-        f"Week {payload['week']} {payload['spotlight_reason']}: {matchup_spoken} kicks off {wx_phrase}{inj_phrase}. "
-        f"Here are our five locked model singles plus one Copula parlay."
-    )
+        beat1 = f"{away_nick} versus {home_nick} {slot_label}: five model edges plus one parlay."
 
     beats = [beat1]
     for idx, s in enumerate(singles[:5], start=1):
-        odds_spoken = format_american(s["avg_american_odds"]).replace("+", "plus ")
         beats.append(
-            f"Pick {idx}: {s['pick_label']} at {odds_spoken} average odds for {s['units']:.2f} units, "
-            f"hitting {s['l5_pct']:.0f} percent in L5 and {s['sim_def_pct']:.0f} percent versus similar defenses, "
-            f"giving {s['ev_pct']:+.1f} percent expected value."
+            f"Pick {idx}: {s['pick_label']}, {s['units']:.2f} units, {s['ev_pct']:+.1f} percent EV."
         )
     while len(beats) < 6:
-        beats.append("Model edge tracked across FanDuel, DraftKings, BetMGM, and Caesars.")
+        beats.append("Live lines scanned across four major US sportsbooks.")
 
-    if parlay:
-        p_odds = format_american(parlay["est_book_american_odds"]).replace("+", "plus ")
-        beats.append(
-            f"And our {parlay['units']:.2f}-unit {parlay['leg_count']}-leg estimated SGP at {p_odds} "
-            f"uses a {parlay['haircut_pct']:.0f} percent correlation haircut. {CHANNEL_CTA_BEAT}"
-        )
-    else:
-        beats.append(CHANNEL_CTA_BEAT)
+    beats.append(PRIMETIME_COMMENT_CTA_BEAT)
     return beats
 
 
@@ -1672,6 +1681,8 @@ def build_primetime_allowed_numbers(payload: dict) -> set[float]:
     }
     if payload.get("week") is not None:
         allowed.add(float(payload["week"]))
+    if payload.get("quote_count") is not None:
+        allowed.add(float(payload["quote_count"]))
     wx = payload.get("weather", {})
     for k in ("wind_mph", "temp_f"):
         if wx.get(k) is not None:
@@ -1726,8 +1737,12 @@ def verify_primetime_narration_segments(segments: object, payload: dict) -> tupl
 
     joined = " ".join(s.strip() for s in segments)
     wc = len(joined.split())
-    if wc < 60 or wc > 240:
+    if wc < 50 or wc > 125:
         return False, f"word count out of range ({wc})"
+
+    beat7_lower = segments[6].lower()
+    if "screenshot" not in beat7_lower or "comment" not in beat7_lower:
+        return False, "beat 7 missing screenshot/comment hook"
 
     unwrapped = re.sub(r"(?<=\d),(?=\d{3}\b)", "", joined)
     allowed = build_primetime_allowed_numbers(payload)
@@ -1761,6 +1776,8 @@ def maybe_gemini_primetime_script(payload: dict, fallback_segments: list[str]) -
     fact_bundle = {
         "week": payload["week"],
         "matchup_spoken": payload["matchup_spoken"],
+        "slot_label": payload.get("slot_label") or spotlight_slot_label(str(payload.get("spotlight_reason", ""))),
+        "quote_count": payload.get("quote_count"),
         "spotlight_reason": payload["spotlight_reason"],
         "weather": payload["weather"],
         "out_players_summary": payload.get("out_players_summary", []),
@@ -1781,13 +1798,13 @@ def maybe_gemini_primetime_script(payload: dict, fallback_segments: list[str]) -
         "parlay": payload.get("parlay"),
     }
     prompt = (
-        "You are a sharp NFL quantitative betting analyst writing a 7-beat YouTube Short voiceover "
-        "(115-155 words total, 7 crisp spoken sentences mapped 1-to-1 to 7 visual cards). "
+        "You are a sharp NFL quantitative betting analyst writing a fast-paced 7-beat YouTube Short voiceover "
+        "(70-100 words total, ~25 seconds spoken, 7 ultra-punchy sentences mapped 1-to-1 to 7 visual cards). "
         'Return strict JSON: {"narration_segments": [b1, b2, b3, b4, b5, b6, b7]}.\n'
         "Rules:\n"
-        "- Beat 1: Spotlight matchup hook, stadium weather, and key injury note (use full team nicknames).\n"
-        "- Beats 2-6: Cover Single #1 through Single #5 in exact order (player/team, line, odds, unit stake, L5 or sim-def hit rate, +EV%).\n"
-        "- Beat 7: Summarize the correlation-adjusted Student-t Copula SGP and direct viewers to the 6-tab Excel model on the Dominic The Analyst channel page.\n"
+        "- Beat 1 (7-10 words): Scroll-stopper matchup hook using full team nicknames, slot_label, and quote_count.\n"
+        "- Beats 2-6 (8-11 words EACH): Single #1 through Single #5 in exact order — pick label, unit stake, and #1 standout stat or +EV%.\n"
+        f"- Beat 7 MUST be verbatim: \"{PRIMETIME_COMMENT_CTA_BEAT}\"\n"
         "- CRITICAL: Use ONLY numbers present in the verified JSON below (plus integers 1-7). Never invent stats.\n"
         f"Verified Facts JSON: {json.dumps(fact_bundle)}"
     )
@@ -2063,6 +2080,8 @@ def run_engine(
                 "matchup_nicknames": f"{team_nickname(away)} @ {team_nickname(home)}",
                 "matchup_spoken": f"{team_nickname(away)} at {team_nickname(home)}",
                 "spotlight_reason": g["spotlight_reason"],
+                "slot_label": spotlight_slot_label(g["spotlight_reason"]),
+                "quote_count": len(quotes),
                 "skip_short_upload": False if len(top_singles) >= 5 else True,
                 "skip_reason": "" if len(top_singles) >= 5 else f"Only {len(top_singles)} qualified single legs at lock.",
                 "weather": weather,

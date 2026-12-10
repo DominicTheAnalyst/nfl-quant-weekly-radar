@@ -24,6 +24,8 @@ import wave
 
 from PIL import Image, ImageDraw
 
+from generate_weekly_radar import team_nickname
+from primetime_picks_engine import spotlight_slot_label
 from render_and_upload_short import (
     PLAYLIST_TITLE,
     SAFE_WIDTH,
@@ -75,64 +77,87 @@ def _draw_footer(draw: ImageDraw.ImageDraw, y_pos: int = 1474) -> None:
     draw.text((cx - (bbox[2] - bbox[0]) // 2, y_pos), FOOTER_DISCLAIMER, fill="#7A8AA6", font=f_foot)
 
 
+def build_youtube_short_title(payload: dict) -> str:
+    away_nick = team_nickname(str(payload.get("away_team", "")))
+    home_nick = team_nickname(str(payload.get("home_team", "")))
+    slot_label = str(payload.get("slot_label") or spotlight_slot_label(str(payload.get("spotlight_reason", ""))))
+    return f"{away_nick} vs {home_nick} {slot_label}: Top 5 +EV Props & Parlay #NFLBetting #Shorts"[:100]
+
+
 def render_cover_scene(payload: dict, out_png: Path) -> None:
     img = Image.new("RGB", (1080, 1920), "#0B132B")
     draw = ImageDraw.Draw(img)
-    _draw_header_and_progress(draw, payload, 1, 7)
+    draw.rectangle([(0, 0), (1080, 18)], fill="#1C2541")
 
-    inner_l = SAFE_X_MIN + 28
-    inner_r = SAFE_X_MAX - 28
-    inner_w = inner_r - inner_l
+    week = payload.get("week")
+    slot_label = str(payload.get("slot_label") or spotlight_slot_label(str(payload.get("spotlight_reason", ""))))
+    eyebrow = f"DOMINIC THE ANALYST  •  WEEK {week} {slot_label.upper()}" if week else f"DOMINIC THE ANALYST  •  {slot_label.upper()}"
+    draw.text((SAFE_X_MIN, 120), eyebrow, fill="#00D4AA", font=fit_font(draw, eyebrow, SAFE_WIDTH, 26, 16, bold=True))
 
-    # Card 1: Kickoff Weather & Stadium
+    away_nick = team_nickname(str(payload.get("away_team", ""))).upper()
+    home_nick = team_nickname(str(payload.get("home_team", ""))).upper()
+    matchup_big = f"{away_nick} vs {home_nick}"
+    draw.text((SAFE_X_MIN, 192), matchup_big, fill="#FFFFFF", font=fit_font(draw, matchup_big, SAFE_WIDTH, 74, 34, bold=True))
+
+    sub_hook = "TOP 5 +EV PROPS & SGP"
+    draw.text((SAFE_X_MIN, 316), sub_hook, fill="#00F5C4", font=fit_font(draw, sub_hook, SAFE_WIDTH, 54, 28, bold=True))
+    draw.line([(SAFE_X_MIN, 416), (SAFE_X_MAX, 416)], fill="#243456", width=3)
+
+    # Live Quote Count Pill
+    q_count = payload.get("quote_count")
+    pill_text = (
+        f"{int(q_count)} Sportsbook Lines Scanned • {slot_label}"
+        if q_count
+        else f"4-Book Live Odds Scanned • {slot_label}"
+    )
+    draw.rounded_rectangle([(SAFE_X_MIN, 466), (SAFE_X_MAX, 586)], radius=24, fill="#103537", outline="#00D4AA", width=3)
+    f_pill = fit_font(draw, pill_text, SAFE_WIDTH - 48, 32, 18, bold=True)
+    pb = draw.textbbox((0, 0), pill_text, font=f_pill)
+    cx = (SAFE_X_MIN + SAFE_X_MAX) // 2
+    draw.text((cx - (pb[2] - pb[0]) // 2, 504), pill_text, fill="#4CE8C8", font=f_pill)
+
+    # Clean Weather & Key Injury Tag Card (no dense 5-row table on Frame 0:00)
+    inner_l = SAFE_X_MIN + 32
+    inner_w = SAFE_WIDTH - 64
     wx = payload.get("weather", {})
-    draw.rounded_rectangle([(SAFE_X_MIN, 262), (SAFE_X_MAX, 560)], radius=22, fill="#1C2541", outline="#00D4AA", width=3)
-    draw.text((inner_l, 290), "NOAA KICKOFF WEATHER & VENUE", fill="#00D4AA", font=fit_font(draw, "NOAA KICKOFF WEATHER & VENUE", inner_w, 24, 15, bold=True))
+    draw.rounded_rectangle([(SAFE_X_MIN, 636), (SAFE_X_MAX, 1080)], radius=26, fill="#1C2541", outline="#3A506B", width=3)
+
     venue = str(wx.get("venue", "Stadium"))
-    draw.text((inner_l, 336), venue, fill="#FFFFFF", font=fit_font(draw, venue, inner_w, 38, 22, bold=True))
+    draw.text((inner_l, 676), f"KICKOFF: {venue.upper()}", fill="#A9BCD0", font=fit_font(draw, f"KICKOFF: {venue.upper()}", inner_w, 24, 15, bold=True))
 
     if wx.get("is_indoor"):
-        wx_line = "Indoor / Controlled Roof  •  0 mph Wind  •  0.0 pt Drag"
+        wx_tag = "Indoor Dome  •  0 mph Wind  •  0.0 pt Drag"
     else:
-        wx_line = f"{wx.get('wind_mph', 0):.0f} mph Wind  •  {wx.get('temp_f', 45)}°F  •  {wx.get('forecast', '')}"
-    draw.text((inner_l, 398), wx_line, fill="#D8E2DC", font=fit_font(draw, wx_line, inner_w, 28, 17, bold=False))
+        wind_adj = float(wx.get("wind_adj_pts", 0.0))
+        adj_str = f"{wind_adj:+.2f} pt Wind Adj" if wind_adj < 0 else "0.0 pt Wind Drag"
+        wx_tag = f"{wx.get('wind_mph', 0):.0f} mph Wind  •  {wx.get('temp_f', 45)}°F  •  {adj_str}"
+    draw.text((inner_l, 736), wx_tag, fill="#FFFFFF", font=fit_font(draw, wx_tag, inner_w, 34, 19, bold=True))
 
-    wind_adj = float(wx.get("wind_adj_pts", 0.0))
-    adj_pill = f"Calibrated v2.1 Total Adj: {wind_adj:+.2f} pts" if wind_adj < 0 else "Clean Air / No Wind Total Penalty (0.00 pts)"
-    draw.rounded_rectangle([(inner_l, 462), (inner_r, 526)], radius=14, fill="#103537", outline="#00D4AA", width=2)
-    draw.text((inner_l + 18, 478), adj_pill, fill="#4CE8C8", font=fit_font(draw, adj_pill, inner_w - 36, 24, 15, bold=True))
+    draw.line([(inner_l, 822), (SAFE_X_MAX - 32, 822)], fill="#2A395B", width=2)
 
-    # Card 2: Injuries & Target-Share Redistribution
-    draw.rounded_rectangle([(SAFE_X_MIN, 590), (SAFE_X_MAX, 940)], radius=22, fill="#1C2541", outline="#3A506B", width=3)
-    draw.text((inner_l, 618), "INJURY LOCK & SHARE REDISTRIBUTION", fill="#FFD166", font=fit_font(draw, "INJURY LOCK & SHARE REDISTRIBUTION", inner_w, 24, 15, bold=True))
     out_list = payload.get("out_players_summary") or []
+    draw.text((inner_l, 856), "INJURY LOCK & USAGE SHIFT", fill="#FFD166", font=fit_font(draw, "INJURY LOCK & USAGE SHIFT", inner_w, 24, 15, bold=True))
     if out_list:
-        y_inj = 668
-        for name in out_list[:4]:
-            line = f"OUT / REMOVED: {name}"
-            draw.text((inner_l, y_inj), line, fill="#FF8585", font=fit_font(draw, line, inner_w, 26, 16, bold=True))
-            y_inj += 48
-        note = "70% of vacated target/carry share redistributed to healthy teammates."
+        names = [str(x).split(" (")[0] for x in out_list[:2]]
+        extra = f" (+{len(out_list) - 2})" if len(out_list) > 2 else ""
+        inj_tag = f"OUT: {', '.join(names)}{extra}"
+        inj_sub = "70% vacated target/carry share redistributed"
+        inj_col = "#FF8585"
     else:
-        draw.text((inner_l, 680), "No key skill-position Out / Doubtful flags at lock.", fill="#E6EEF8", font=fit_font(draw, "No key skill-position Out / Doubtful flags at lock.", inner_w, 28, 17, bold=False))
-        note = "All 4 sportsbooks verified: FanDuel, DraftKings, BetMGM, Caesars."
-    draw.text((inner_l, 880), note, fill="#A9BCD0", font=fit_font(draw, note, inner_w, 22, 14, bold=False))
+        inj_tag = "No Key Skill-Position Out Flags"
+        inj_sub = "FanDuel • DraftKings • BetMGM • Caesars"
+        inj_col = "#4CE8C8"
+    draw.text((inner_l, 912), inj_tag, fill=inj_col, font=fit_font(draw, inj_tag, inner_w, 34, 19, bold=True))
+    draw.text((inner_l, 984), inj_sub, fill="#D8E2DC", font=fit_font(draw, inj_sub, inner_w, 25, 16, bold=False))
 
-    # Card 3: Card Overview
-    draw.rounded_rectangle([(SAFE_X_MIN, 970), (SAFE_X_MAX, 1410)], radius=22, fill="#223154", outline="#00D4AA", width=4)
-    draw.text((inner_l, 1002), "LOCKED TONIGHT: 5 SINGLES + 1 COPULA SGP", fill="#FFFFFF", font=fit_font(draw, "LOCKED TONIGHT: 5 SINGLES + 1 COPULA SGP", inner_w, 30, 18, bold=True))
-    y_ov = 1064
-    for i, s in enumerate(payload.get("singles", [])[:5], start=1):
-        row_txt = f"#{i}  {s['pick_label']}  ({s['units']:.2f}u @ {_format_odds(s['avg_american_odds'])} | {s['ev_pct']:+.1f}% EV)"
-        draw.text((inner_l, y_ov), row_txt, fill="#D8E2DC", font=fit_font(draw, row_txt, inner_w, 24, 15, bold=False))
-        y_ov += 48
+    # Bottom Hook Pill
+    draw.rounded_rectangle([(SAFE_X_MIN, 1136), (SAFE_X_MAX, 1324)], radius=26, fill="#223154", outline="#00D4AA", width=4)
+    b1 = "5 LOCKED SINGLES  •  0.25u COPULA SGP"
+    b2 = "40,000 Student-t Draws  •  Pre-Kickoff Lock"
+    draw.text((inner_l, 1178), b1, fill="#FFFFFF", font=fit_font(draw, b1, inner_w, 33, 18, bold=True))
+    draw.text((inner_l, 1244), b2, fill="#4CE8C8", font=fit_font(draw, b2, inner_w, 26, 16, bold=False))
 
-    parlay = payload.get("parlay")
-    if parlay:
-        p_txt = f"SGP: {parlay['leg_count']}-Leg Copula ({parlay['units']:.2f}u @ {_format_odds(parlay['est_book_american_odds'])} Est.)"
-        draw.text((inner_l, 1330), p_txt, fill="#4CE8C8", font=fit_font(draw, p_txt, inner_w, 26, 16, bold=True))
-
-    _draw_footer(draw)
+    _draw_footer(draw, y_pos=1432)
     img.save(out_png)
 
 
@@ -349,50 +374,76 @@ def build_n_scene_mp4(
     segments: list[str],
     wav_path: Path | None,
     mp4_path: Path,
-    default_duration: float = 42.0,
+    default_duration: float = 26.0,
 ) -> list[float]:
     ffmpeg_bin = _resolve_ffmpeg()
     has_audio = bool(wav_path and wav_path.exists())
     durations = compute_n_scene_durations(
         segments, wav_path if has_audio else None, n_scenes=len(scene_paths), default_duration=default_duration
     )
-    total_dur = sum(durations)
+    total_dur = max(1.0, sum(durations))
+    fps = 30
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        concat_path = Path(tmpdir) / "scenes.txt"
-        lines: list[str] = []
-        for path, dur in zip(scene_paths, durations):
-            escaped = str(path.resolve()).replace("\\", "/").replace("'", "'\\''")
-            lines.append(f"file '{escaped}'")
-            lines.append(f"duration {dur:.3f}")
-        last_escaped = str(scene_paths[-1].resolve()).replace("\\", "/").replace("'", "'\\''")
-        lines.append(f"file '{last_escaped}'")
-        concat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    cmd: list[str] = [ffmpeg_bin, "-y"]
+    filter_parts: list[str] = []
+    concat_inputs: list[str] = []
 
-        if has_audio and wav_path:
-            cmd = [
-                ffmpeg_bin, "-y",
-                "-f", "concat", "-safe", "0", "-i", str(concat_path),
-                "-i", str(wav_path),
-                "-vf", "fps=30,format=yuv420p",
-                "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-                "-shortest", "-movflags", "+faststart",
-                str(mp4_path),
-            ]
-        else:
-            cmd = [
-                ffmpeg_bin, "-y",
-                "-f", "concat", "-safe", "0", "-i", str(concat_path),
-                "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
-                "-t", f"{total_dur:.3f}",
-                "-vf", "fps=30,format=yuv420p",
-                "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-                "-shortest", "-movflags", "+faststart",
-                str(mp4_path),
-            ]
-        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for idx, (path, dur) in enumerate(zip(scene_paths, durations)):
+        cmd.extend(["-i", str(path.resolve())])
+        frames = max(15, int(round(dur * fps)))
+        filter_parts.append(
+            f"[{idx}:v]scale=1620:2880,"
+            f"zoompan=z='1+0.03*min(1,on/{frames})':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps={fps},"
+            f"setsar=1[v{idx}]"
+        )
+        concat_inputs.append(f"[v{idx}]")
+
+    audio_idx = len(scene_paths)
+    if has_audio and wav_path:
+        cmd.extend(["-i", str(wav_path.resolve())])
+    else:
+        cmd.extend(["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"])
+
+    n_scenes = len(scene_paths)
+    filter_parts.append(f"{''.join(concat_inputs)}concat=n={n_scenes}:v=1:a=0[vcat]")
+    filter_parts.append(f"color=c=0x1C2541:s=1080x18:r={fps}[track]")
+    filter_parts.append(f"color=c=0x00D4AA:s=1080x18:r={fps}[bar]")
+    filter_parts.append("[vcat][track]overlay=x=0:y=0:shortest=1[vtr]")
+    filter_parts.append(
+        f"[vtr][bar]overlay=x='-1080+1080*min(1,t/{total_dur:.3f})':y=0:shortest=1,format=yuv420p[vout]"
+    )
+
+    cmd.extend(
+        [
+            "-filter_complex",
+            ";".join(filter_parts),
+            "-map",
+            "[vout]",
+            "-map",
+            f"{audio_idx}:a",
+            "-t",
+            f"{total_dur:.3f}",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-r",
+            str(fps),
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-ar",
+            "48000",
+            "-shortest",
+            "-movflags",
+            "+faststart",
+            str(mp4_path),
+        ]
+    )
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return durations
 
 
@@ -421,8 +472,7 @@ def upload_primetime_youtube(mp4_path: Path, payload: dict) -> str | None:
         access_token = json.loads(resp.read().decode("utf-8"))["access_token"]
 
     matchup = payload.get("matchup_nicknames") or payload.get("matchup", "NFL Primetime")
-    week = payload.get("week", "")
-    title = f"Week {week} {matchup}: 5 Quant Picks + Copula SGP #NFLBetting #Shorts"[:100]
+    title = build_youtube_short_title(payload)
     metadata = {
         "snippet": {
             "title": title,
@@ -499,7 +549,7 @@ def main() -> int:
     has_tts = False if args.dry_run_video else maybe_synthesize_tts(payload["narration"], wav_path)
 
     durations = build_n_scene_mp4(
-        scene_paths, segments, wav_path if has_tts else None, mp4_path, default_duration=42.0
+        scene_paths, segments, wav_path if has_tts else None, mp4_path, default_duration=26.0
     )
     print(f"[OK] Rendered 7-scene Primetime Short: {mp4_path} ({mp4_path.stat().st_size:,} bytes, durations={durations})")
     if not args.dry_run_video:

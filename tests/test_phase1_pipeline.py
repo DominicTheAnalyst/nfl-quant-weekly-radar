@@ -154,6 +154,8 @@ class TestNarrationGateGradingCalibrationAndRender(unittest.TestCase):
             "away_team": "MIN", "home_team": "NE",
             "matchup": "MIN @ NE", "matchup_nicknames": "Vikings @ Patriots", "matchup_spoken": "Vikings at Patriots",
             "spotlight_reason": "Thursday Night Football",
+            "slot_label": "TNF",
+            "quote_count": 468,
             "skip_short_upload": False,
             "weather": {"venue": "Gillette Stadium", "is_indoor": False, "wind_mph": 4.0, "temp_f": 34, "forecast": "Clear", "wind_adj_pts": 0.0},
             "out_players_summary": ["Example Player (NE WR)"],
@@ -170,6 +172,14 @@ class TestNarrationGateGradingCalibrationAndRender(unittest.TestCase):
         segs = payload["narration_segments"]
         ok, reason = ppe.verify_primetime_narration_segments(segs, payload)
         self.assertTrue(ok, msg=reason)
+        wc = len(" ".join(segs).split())
+        self.assertGreaterEqual(wc, 55)
+        self.assertLessEqual(wc, 115)
+        self.assertEqual(segs[6], ppe.PRIMETIME_COMMENT_CTA_BEAT)
+        self.assertEqual(
+            rps.build_youtube_short_title(payload),
+            "Vikings vs Patriots TNF: Top 5 +EV Props & Parlay #NFLBetting #Shorts",
+        )
 
         bad_num = list(segs)
         bad_num[1] = bad_num[1] + " plus 999 yards."
@@ -183,6 +193,16 @@ class TestNarrationGateGradingCalibrationAndRender(unittest.TestCase):
         bad_ent[2] = bad_ent[2].replace("Smith2", "Unknown")
         ok_ent, _ = ppe.verify_primetime_narration_segments(bad_ent, payload)
         self.assertFalse(ok_ent)
+
+        bad_hook = list(segs)
+        bad_hook[6] = "Tap the link on my channel."
+        ok_hook, _ = ppe.verify_primetime_narration_segments(bad_hook, payload)
+        self.assertFalse(ok_hook)
+
+        bloated = list(segs)
+        bloated[1] = bloated[1] + (" extra verified word" * 30)
+        ok_bloat, _ = ppe.verify_primetime_narration_segments(bloated, payload)
+        self.assertFalse(ok_bloat)
 
     def test_tuesday_grader_and_bounded_calibration(self):
         game_row = {"season": "2026", "week": "14", "away_team": "MIN", "home_team": "NE", "away_score": "20", "home_score": "17"}
@@ -246,8 +266,10 @@ class TestNarrationGateGradingCalibrationAndRender(unittest.TestCase):
                 with Image.open(p) as im:
                     self.assertEqual(im.size, (1080, 1920))
             mp4 = tmp_dir / "primetime_test.mp4"
-            durs = rps.build_n_scene_mp4(scenes, payload["narration_segments"], None, mp4, default_duration=21.0)
+            durs = rps.build_n_scene_mp4(scenes, payload["narration_segments"], None, mp4, default_duration=26.0)
             self.assertEqual(len(durs), 7)
+            self.assertLessEqual(durs[0], 3.5)
+            self.assertAlmostEqual(sum(durs), 26.0, delta=0.1)
             self.assertTrue(mp4.exists() and mp4.stat().st_size > 1000)
 
             cal = json.loads((REPO_ROOT / "data" / "live_calibration.json").read_text(encoding="utf-8"))
