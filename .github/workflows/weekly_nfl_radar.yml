@@ -1,0 +1,54 @@
+name: Weekly NFL Weather, 3-Book EV & YouTube Shorts Radar
+
+on:
+  schedule:
+    # Tuesday 14:00 UTC (Opening NFL lines & early stadium weather)
+    - cron: "0 14 * * 2"
+    # Thursday 21:00 UTC (Thursday Night Football pre-kickoff lock)
+    - cron: "0 21 * * 4"
+    # Sunday 14:30 UTC (Sunday 1pm ET slate hourly NOAA wind lock)
+    - cron: "30 14 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-radar-and-short:
+    # Public repo under DominicTheAnalyst Free GitHub Organization = $0.00 unmetered minutes
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Pillow for Short frame rendering
+        run: pip install --quiet Pillow
+
+      - name: Generate live nflverse + NOAA Stadium Weather Radar
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python3 scripts/generate_weekly_radar.py
+
+      - name: Render 1080x1920 Short MP4 (& upload if YouTube secrets set)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: python3 scripts/render_and_upload_short.py
+
+      - name: Commit updated SEO Markdown Radar
+        run: |
+          git config user.name "DominicTheAnalyst Bot"
+          git config user.email "dominictheanalyst@users.noreply.github.com"
+          git add README.md reports/latest_nfl_weather_ev_radar.md reports/social_digest.md reports/short_payload.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(radar): automated NFL stadium weather & EV update"
+            git push
+          fi

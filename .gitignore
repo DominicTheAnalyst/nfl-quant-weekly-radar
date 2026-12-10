@@ -1,0 +1,7 @@
+.agents/
+__pycache__/
+*.pyc
+.env
+reports/*.mp4
+reports/*.wav
+reports/*.png

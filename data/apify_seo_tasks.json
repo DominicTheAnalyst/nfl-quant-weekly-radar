@@ -1,0 +1,389 @@
+[
+  {
+    "name": "nfl-stadium-weather-wind-totals-excel",
+    "title": "Audit NFL Stadium Wind & Weather Totals in Excel",
+    "description": "Pulls live hourly US National Weather Service (api.weather.gov) kickoff wind, temperature, and precipitation forecasts for every outdoor NFL stadium, applies 2021-2025 calibrated wind adjustments (-0.32 pts/mph over 12 mph), and exports a 6-tab formula-driven Excel (.xlsx) betting model.",
+    "input": {
+      "bookmakers": [
+        "fanduel",
+        "draftkings",
+        "betmgm",
+        "pinnacle"
+      ],
+      "maxGames": 16,
+      "includePlayerProps": true,
+      "enableLiveWeather": true,
+      "slateBudgetUsd": 200,
+      "jurisdictionFeeMode": "STANDARD"
+    },
+    "publicConfig": {
+      "seoTitle": "NFL Weather & Stadium Wind Totals Model to Excel (.xlsx)",
+      "seoDescription": "Compare live NOAA NFL stadium kickoff wind and precipitation forecasts against FanDuel, DraftKings, and Pinnacle totals in a 6-tab Excel model.",
+      "inputSchemaFields": [
+        "enableLiveWeather",
+        "maxGames",
+        "bookmakers",
+        "teamFilter",
+        "oddsApiKey"
+      ],
+      "datasetView": "overview",
+      "faq": [
+        {
+          "question": "How does the NFL stadium weather task adjust totals for high wind?",
+          "answer": "The NFL stadium weather task queries keyless NOAA api.weather.gov hourly forecasts and applies an empirically fitted -0.32 point total adjustment for every mph of outdoor wind above 12 mph."
+        },
+        {
+          "question": "Do I need a paid weather API key to run the NFL weather Excel model?",
+          "answer": "No weather key is required. The NFL stadium weather task pulls public-domain US National Weather Service grid forecasts out of the box and can run in zero-key open-data mode or with a free Odds API key."
+        },
+        {
+          "question": "How does outdoor wind impact NFL passing and rushing player props?",
+          "answer": "In outdoor stadiums with kickoff winds at or above 15 mph (where 2021-2025 Unders hit 62.65%), the NFL weather task scales down QB/WR passing yards while boosting RB rushing volume projections."
+        },
+        {
+          "question": "What file format does the NFL stadium weather task export?",
+          "answer": "Every run exports a downloadable 6-tab Microsoft Excel (.xlsx) workbook with live formulas alongside structured JSON rows in the Apify dataset."
+        }
+      ]
+    }
+  },
+  {
+    "name": "compare-fanduel-draftkings-pinnacle-nfl-odds",
+    "title": "Compare FanDuel & DraftKings NFL Odds vs Sharp Pinnacle",
+    "description": "Benchmarks US retail NFL spreads, totals, and player props across FanDuel, DraftKings, BetMGM, and Caesars against 2.5x sharp-weighted Pinnacle no-vig consensus probabilities to surface soft retail lines in a 6-tab Excel workbook.",
+    "input": {
+      "bookmakers": [
+        "fanduel",
+        "draftkings",
+        "betmgm",
+        "caesars",
+        "pinnacle"
+      ],
+      "maxGames": 12,
+      "includePlayerProps": true,
+      "enableLiveWeather": true,
+      "slateBudgetUsd": 250,
+      "jurisdictionFeeMode": "STANDARD"
+    },
+    "publicConfig": {
+      "seoTitle": "Compare FanDuel & DraftKings NFL Odds vs Pinnacle in Excel",
+      "seoDescription": "Shop best NFL spreads, totals, and player props across FanDuel, DraftKings, BetMGM, and Caesars benchmarked against sharp Pinnacle no-vig fair odds.",
+      "inputSchemaFields": [
+        "bookmakers",
+        "oddsApiKey",
+        "maxGames",
+        "includePlayerProps"
+      ],
+      "datasetView": "overview",
+      "faq": [
+        {
+          "question": "How does the Pinnacle NFL line comparison task calculate fair odds?",
+          "answer": "The Pinnacle NFL line comparison task strips sportsbook vig from each book and weights sharp Pinnacle prices 2.5x in the consensus fair-probability benchmark before ranking the highest retail payout."
+        },
+        {
+          "question": "Which US sportsbooks are compared in the NFL 3-book odds task?",
+          "answer": "By default, the NFL odds comparison task evaluates FanDuel, DraftKings, BetMGM, Caesars, and sharp Pinnacle using your free 500-credit/month The Odds API key."
+        },
+        {
+          "question": "Can I run the NFL multi-book line shopper for one specific team?",
+          "answer": "Set teamFilter to any NFL abbreviation such as ['BUF'] or ['DET', 'GB'] in the NFL odds comparison task to audit only those matchups and conserve Odds API credits."
+        },
+        {
+          "question": "Does the Pinnacle comparison task include downloadable Excel formulas?",
+          "answer": "The Pinnacle NFL line comparison task generates a 6-tab Excel (.xlsx) sheet where implied probabilities, no-vig edges, and Kelly stakes stay editable with live spreadsheet formulas."
+        }
+      ]
+    }
+  },
+  {
+    "name": "nfl-same-game-parlay-sgp-correlation-auditor",
+    "title": "Audit NFL Same Game Parlay (SGP) Correlation & Fair Odds",
+    "description": "Simulates 40,000 antithetic heavy-tailed Student-t Copula (df=5) draws to measure true joint NFL prop correlation (QB passing + WR receiving, RB rushing + team spread) and flag excessive sportsbook SGP correlation haircuts.",
+    "input": {
+      "bookmakers": [
+        "fanduel",
+        "draftkings",
+        "betmgm",
+        "pinnacle"
+      ],
+      "maxGames": 6,
+      "includePlayerProps": true,
+      "enableLiveWeather": true,
+      "slateBudgetUsd": 200,
+      "jurisdictionFeeMode": "STANDARD"
+    },
+    "publicConfig": {
+      "seoTitle": "NFL Same Game Parlay (SGP) Copula Correlation Calculator",
+      "seoDescription": "Calculate true NFL SGP joint probability with a 40,000-draw Student-t Copula simulator and catch hidden FanDuel and DraftKings parlay correlation taxes.",
+      "inputSchemaFields": [
+        "includePlayerProps",
+        "bookmakers",
+        "slateBudgetUsd",
+        "maxGames",
+        "oddsApiKey"
+      ],
+      "datasetView": "overview",
+      "faq": [
+        {
+          "question": "Why does the NFL SGP auditor use a Student-t Copula instead of Gaussian?",
+          "answer": "The NFL SGP correlation auditor uses a Student-t Copula (df=5) with 40,000 antithetic draws to capture heavy-tailed NFL overtime and shootout game scripts that normal Gaussian copulas underestimate."
+        },
+        {
+          "question": "How does the NFL SGP correlation task detect bad sportsbook parlays?",
+          "answer": "Tab 3 of the NFL SGP auditor compares simulated joint fair odds against retail SGP pricing rules and flags combos suffering a correlation haircut of 30% or higher."
+        },
+        {
+          "question": "Which NFL player prop combinations are modeled for SGP correlation?",
+          "answer": "The NFL SGP correlation task evaluates positively and negatively correlated pairs across QB passing yards, WR/TE receiving yards, RB rushing yards, game spreads, and weather-adjusted totals."
+        },
+        {
+          "question": "Can AI agents call the NFL SGP calculator over Apify MCP?",
+          "answer": "AI assistants connected to mcp.apify.com can invoke the NFL SGP correlation task directly and return both structured JSON edges and the 6-tab Excel workbook URL."
+        }
+      ]
+    }
+  },
+  {
+    "name": "illinois-nfl-50-cent-wager-fee-stake-optimizer",
+    "title": "Optimize Illinois NFL Bet Sizing Around $0.50 Wager Fees",
+    "description": "Built for Illinois NFL bettors facing $0.50 per-wager sportsbook surcharges. Combines Mean-CVaR Barbell Kelly staking with ILLINOIS_50C_CLIFFS fee-waiver thresholds to eliminate drag on micro-stakes and optimize Chicago Bears slates.",
+    "input": {
+      "bookmakers": [
+        "fanduel",
+        "draftkings",
+        "betmgm",
+        "pinnacle"
+      ],
+      "teamFilter": [
+        "CHI"
+      ],
+      "maxGames": 4,
+      "includePlayerProps": true,
+      "enableLiveWeather": true,
+      "slateBudgetUsd": 200,
+      "jurisdictionFeeMode": "ILLINOIS_50C_CLIFFS"
+    },
+    "publicConfig": {
+      "seoTitle": "Illinois $0.50 Sportsbook Fee NFL Bet Sizing Calculator",
+      "seoDescription": "Eliminate Illinois $0.50 per-bet sportsbook fee drag on NFL props and SGPs using Mean-CVaR Kelly bet sizing and Soldier Field NOAA wind adjustments.",
+      "inputSchemaFields": [
+        "jurisdictionFeeMode",
+        "slateBudgetUsd",
+        "teamFilter",
+        "bookmakers",
+        "oddsApiKey"
+      ],
+      "datasetView": "overview",
+      "faq": [
+        {
+          "question": "How does ILLINOIS_50C_CLIFFS reduce Illinois sportsbook fee drag?",
+          "answer": "In the Illinois NFL bet sizing task, ILLINOIS_50C_CLIFFS steps qualifying +EV parlays and straights across fee-waiver cliffs or prunes sub-threshold micro-bets where a $0.50 fee erases your net edge."
+        },
+        {
+          "question": "Can I analyze all NFL games instead of only Chicago Bears matchups?",
+          "answer": "Clear the teamFilter list in the Illinois NFL bet sizing task to audit up to 16 weekly NFL games while keeping ILLINOIS_50C_CLIFFS staking active."
+        },
+        {
+          "question": "Does the Illinois NFL task include Soldier Field lakefront wind data?",
+          "answer": "The Illinois NFL bet sizing task queries live NOAA api.weather.gov hourly forecasts at Soldier Field coordinates (41.8623, -87.6167) to adjust totals and passing props automatically."
+        },
+        {
+          "question": "How does the task allocate my weekly NFL bankroll across risk tiers?",
+          "answer": "Tab 4 of the Excel output partitions slateBudgetUsd across a 5-tier Mean-CVaR Barbell allocation balancing high-probability anchors with capped correlated SGP upside."
+        }
+      ]
+    }
+  },
+  {
+    "name": "automated-discord-nfl-ev-props-alert-bot",
+    "title": "Send Automated NFL +EV Props & Excel Models to Discord",
+    "description": "Turnkey NFL Discord webhook bot for betting communities and cappers. Pair with Apify Schedules (Tuesday openers, Thursday TNF, Sunday kickoff) to push Top 5 +EV props, stadium wind alerts, and a 6-tab Excel link straight to Discord.",
+    "input": {
+      "bookmakers": [
+        "fanduel",
+        "draftkings",
+        "betmgm",
+        "pinnacle"
+      ],
+      "maxGames": 8,
+      "includePlayerProps": true,
+      "enableLiveWeather": true,
+      "slateBudgetUsd": 200,
+      "jurisdictionFeeMode": "STANDARD"
+    },
+    "publicConfig": {
+      "seoTitle": "Automated Discord NFL +EV Props, Weather & Excel Bot",
+      "seoDescription": "Schedule automated Discord alerts with Top 5 +EV NFL props, NOAA stadium weather edges, Gemini AI game scripts, and downloadable 6-tab Excel sheets.",
+      "inputSchemaFields": [
+        "discordWebhookUrl",
+        "oddsApiKey",
+        "geminiApiKey",
+        "maxGames",
+        "bookmakers"
+      ],
+      "datasetView": "overview",
+      "faq": [
+        {
+          "question": "How do I schedule automated NFL +EV alerts to a Discord channel?",
+          "answer": "Paste a Discord channel webhook into discordWebhookUrl in the automated Discord NFL bot task, then attach an Apify Schedule for Tuesday, Thursday, and Sunday morning runs."
+        },
+        {
+          "question": "What appears inside each automated Discord NFL webhook message?",
+          "answer": "The automated Discord NFL bot posts the top ranked +EV spreads, totals, and player props, outdoor stadium wind warnings, and a direct download link to the newly generated 6-tab Excel workbook."
+        },
+        {
+          "question": "Are my Discord webhook URL and Odds API key kept private?",
+          "answer": "Every credential field (discordWebhookUrl, oddsApiKey, and geminiApiKey) is marked isSecret in the schema so Apify encrypts and masks your keys."
+        },
+        {
+          "question": "Can I include AI game-script scouting briefs with my Discord drops?",
+          "answer": "Supplying an optional Google AI Studio key in geminiApiKey unlocks executive AI game-script and SGP correlation briefs inside Tab 5 of the linked Excel workbook."
+        }
+      ]
+    }
+  },
+  {
+    "name": "nfl-injury-target-share-prop-calculator",
+    "title": "Project NFL WR, RB & QB Props With Injury Usage Boosts",
+    "description": "Combines open-source nflverse player usage baselines, 35/65 Bayesian market-prior shrinkage, and live stadium weather to project NFL QB passing, RB rushing, and WR/TE receiving props against FanDuel, DraftKings, and BetMGM lines.",
+    "input": {
+      "bookmakers": [
+        "fanduel",
+        "draftkings",
+        "betmgm",
+        "pinnacle"
+      ],
+      "maxGames": 8,
+      "includePlayerProps": true,
+      "enableLiveWeather": true,
+      "slateBudgetUsd": 200,
+      "jurisdictionFeeMode": "STANDARD"
+    },
+    "publicConfig": {
+      "seoTitle": "NFL Player Prop EV & Target-Share Excel Model (QB/RB/WR)",
+      "seoDescription": "Model NFL QB passing, RB rushing, and WR/TE receiving yardage props using nflverse usage stats, Bayesian shrinkage, and multi-book line shopping.",
+      "inputSchemaFields": [
+        "includePlayerProps",
+        "oddsApiKey",
+        "bookmakers",
+        "teamFilter",
+        "maxGames"
+      ],
+      "datasetView": "overview",
+      "faq": [
+        {
+          "question": "How does the NFL player prop calculator avoid overconfident projections?",
+          "answer": "The NFL player prop calculator blends nflverse usage baselines with sharp de-vigged market priors (35% model / 65% market consensus) validated on 2024-2025 out-of-sample NFL slates."
+        },
+        {
+          "question": "What happens to player props if I run the task without an Odds API key?",
+          "answer": "Without an Odds API key, the NFL player prop calculator labels unquoted season benchmarks as Benchmark (Add Key) / PENDING so synthetic lines are never mistaken for live sportsbook edges."
+        },
+        {
+          "question": "Which NFL player prop markets are included in Tab 2 of the Excel file?",
+          "answer": "Tab 2 of the NFL player prop Excel workbook evaluates QB passing yards, RB rushing yards, and WR/TE receiving yards with best-book American odds and formula-driven Net EV percentages."
+        },
+        {
+          "question": "Does the prop model account for outdoor rain, snow, and wind?",
+          "answer": "When enableLiveWeather is enabled, the NFL player prop task automatically applies stadium-specific NOAA wind and precipitation multipliers to outdoor passing and rushing yardage projections."
+        }
+      ]
+    }
+  },
+  {
+    "name": "nfl-kelly-cvar-bankroll-bet-sizing-sheet",
+    "title": "Build an NFL Kelly Criterion & Mean-CVaR Bankroll Sheet",
+    "description": "Generates a formula-driven 6-tab NFL bankroll management Excel (.xlsx) workbook that sizes +EV spreads, totals, player props, and correlated SGPs across a 5-tier Mean-CVaR Barbell risk budget with fractional Kelly caps.",
+    "input": {
+      "bookmakers": [
+        "fanduel",
+        "draftkings",
+        "betmgm",
+        "pinnacle"
+      ],
+      "maxGames": 10,
+      "includePlayerProps": true,
+      "enableLiveWeather": true,
+      "slateBudgetUsd": 500,
+      "jurisdictionFeeMode": "STANDARD"
+    },
+    "publicConfig": {
+      "seoTitle": "NFL Kelly Criterion & Mean-CVaR Bankroll Excel Sheet",
+      "seoDescription": "Download a formula-driven 6-tab NFL Kelly Criterion and Mean-CVaR bankroll allocation Excel workbook calibrated across FanDuel, DraftKings & Pinnacle.",
+      "inputSchemaFields": [
+        "slateBudgetUsd",
+        "jurisdictionFeeMode",
+        "bookmakers",
+        "maxGames",
+        "oddsApiKey"
+      ],
+      "datasetView": "overview",
+      "faq": [
+        {
+          "question": "How does the NFL Kelly & Mean-CVaR sheet prevent over-betting?",
+          "answer": "The NFL Kelly & Mean-CVaR bankroll task applies fractional Kelly caps and Conditional Value-at-Risk (CVaR) drawdown constraints across 5 risk tiers scaled to your slateBudgetUsd."
+        },
+        {
+          "question": "Can I edit my bankroll size inside the downloaded Excel workbook?",
+          "answer": "Every staking table in the 6-tab NFL bankroll Excel workbook uses live native Excel formulas, allowing you to adjust bankroll assumptions offline and see dollar stakes recalculate immediately."
+        },
+        {
+          "question": "What is the minimum and maximum slate bankroll supported?",
+          "answer": "The slateBudgetUsd input in the NFL Kelly & Mean-CVaR task supports weekly allocations from $10 up to $25,000 in either STANDARD or ILLINOIS_50C_CLIFFS fee mode."
+        },
+        {
+          "question": "How was the underlying NFL cover-probability engine calibrated?",
+          "answer": "Tab 6 documents the walk-forward 2021-2025 nflverse calibration (474 OOS test games in 2024-2025), reducing Brier Score to 0.25022 and Game Total MAE to 9.88 points."
+        }
+      ]
+    }
+  },
+  {
+    "name": "mcp-ai-agent-nfl-betting-odds-tool",
+    "title": "Query Live NFL +EV Odds, Weather & Props From AI Agents",
+    "description": "Pre-configured MCP task for Claude, ChatGPT, Cursor, and Google Antigravity agents. Returns structured JSON NFL +EV edges, NOAA stadium weather impacts, sharp Pinnacle fair probabilities, and a 6-tab Excel (.xlsx) report URL.",
+    "input": {
+      "bookmakers": [
+        "fanduel",
+        "draftkings",
+        "betmgm",
+        "pinnacle"
+      ],
+      "maxGames": 6,
+      "includePlayerProps": true,
+      "enableLiveWeather": true,
+      "slateBudgetUsd": 200,
+      "jurisdictionFeeMode": "STANDARD"
+    },
+    "publicConfig": {
+      "seoTitle": "NFL Odds, Weather & Prop EV Tool for MCP AI Agents",
+      "seoDescription": "Connect Claude, ChatGPT, or Google Antigravity via Apify MCP to audit live NFL multi-book odds, NOAA stadium weather, and Student-t SGP correlations.",
+      "inputSchemaFields": [
+        "teamFilter",
+        "maxGames",
+        "oddsApiKey",
+        "geminiApiKey",
+        "enableLiveWeather"
+      ],
+      "datasetView": "overview",
+      "faq": [
+        {
+          "question": "How do I connect this NFL odds & weather tool to Claude or Antigravity?",
+          "answer": "Point your MCP client at https://mcp.apify.com and invoke the MCP AI agent NFL odds task under dominic_the_analyst/nfl-odds-prop-sgp-calculator to retrieve structured JSON edges and an Excel download URL."
+        },
+        {
+          "question": "Can an AI agent test this NFL MCP tool without third-party API keys?",
+          "answer": "Running the MCP AI agent NFL odds task with blank keys executes in zero-key open-data mode using real nflverse EPA stats and live keyless NOAA api.weather.gov stadium weather."
+        },
+        {
+          "question": "What structured fields are returned in the Apify dataset overview?",
+          "answer": "Each dataset item returns matchup, weather_summary, market_type, selection, best_book, best_american_odds, consensus_fair_prob_pct, model_cover_prob_pct, net_ev_pct, soft_line_alert, and excel_workbook_url."
+        },
+        {
+          "question": "Can AI agents pass custom sportsbook lines directly in JSON?",
+          "answer": "Agents can populate customLines with user-provided spreads, totals, or prop quotes to audit fair probabilities and SGP correlation without calling an external odds feed."
+        }
+      ]
+    }
+  }
+]
