@@ -14,12 +14,15 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import urllib.error
+import urllib.parse
 import urllib.request
 import wave
 
 from PIL import Image, ImageDraw, ImageFont
 
 USER_AGENT = "DominicTheAnalyst-ShortsPipeline/2.1"
+PLAYLIST_TITLE = "Applied Quant Lab: NFL Weather & EV"
 
 
 def load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -138,6 +141,85 @@ def build_mp4(png_path: Path, wav_path: Path | None, mp4_path: Path, duration_se
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def ensure_playlist_and_add_video(
+    access_token: str,
+    video_id: str,
+    playlist_title: str = PLAYLIST_TITLE,
+) -> None:
+    try:
+        playlist_id = ""
+        page_token = ""
+        while not playlist_id:
+            params = {"part": "snippet,status", "mine": "true", "maxResults": "50"}
+            if page_token:
+                params["pageToken"] = page_token
+            list_url = "https://www.googleapis.com/youtube/v3/playlists?" + urllib.parse.urlencode(params)
+            list_req = urllib.request.Request(
+                list_url,
+                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+                method="GET",
+            )
+            with urllib.request.urlopen(list_req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            for item in data.get("items", []):
+                if item.get("snippet", {}).get("title", "").strip() == playlist_title:
+                    playlist_id = item["id"]
+                    break
+            page_token = data.get("nextPageToken", "")
+            if not page_token:
+                break
+
+        if not playlist_id:
+            create_body = {
+                "snippet": {
+                    "title": playlist_title,
+                    "description": (
+                        "Automated weekly NOAA NFL stadium wind, weather total adjustments, "
+                        "and 3-book EV & SGP Copula Shorts by DominicTheAnalyst."
+                    ),
+                    "defaultLanguage": "en",
+                },
+                "status": {"privacyStatus": "public"},
+            }
+            create_req = urllib.request.Request(
+                "https://www.googleapis.com/youtube/v3/playlists?part=snippet,status",
+                data=json.dumps(create_body).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json; charset=UTF-8",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(create_req, timeout=20) as resp:
+                created = json.loads(resp.read().decode("utf-8"))
+            playlist_id = created["id"]
+            print(f"[Created YouTube Playlist] {playlist_title} (id={playlist_id})")
+
+        insert_body = {
+            "snippet": {
+                "playlistId": playlist_id,
+                "resourceId": {"kind": "youtube#video", "videoId": video_id},
+            }
+        }
+        insert_req = urllib.request.Request(
+            "https://www.googleapis.com/youtube/v3/playlistItems?part=snippet",
+            data=json.dumps(insert_body).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json; charset=UTF-8",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(insert_req, timeout=20) as resp:
+            json.loads(resp.read().decode("utf-8"))
+        print(f"[Added to YouTube Playlist] {playlist_title} -> https://www.youtube.com/playlist?list={playlist_id}")
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")[:300]
+        print(f"[Warn] Playlist routing failed (HTTP {exc.code}: {err_body})")
+    except Exception as exc:
+        print(f"[Warn] Playlist routing failed ({exc})")
+
+
 def maybe_upload_youtube(mp4_path: Path, payload: dict) -> None:
     client_id = os.environ.get("YOUTUBE_CLIENT_ID", "").strip()
     client_secret = os.environ.get("YOUTUBE_CLIENT_SECRET", "").strip()
@@ -206,10 +288,10 @@ def maybe_upload_youtube(mp4_path: Path, payload: dict) -> None:
     with urllib.request.urlopen(put_req, timeout=120) as resp:
         yt = json.loads(resp.read().decode("utf-8"))
     print(f"[Uploaded YouTube Short] https://youtube.com/shorts/{yt['id']}")
+    ensure_playlist_and_add_video(access_token, yt["id"])
 
 
 def main() -> int:
-    import urllib.parse  # noqa: F401
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run-video", action="store_true", help="Render MP4 locally without YouTube upload.")
     args = parser.parse_args()
