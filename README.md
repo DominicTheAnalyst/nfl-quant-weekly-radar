@@ -1,6 +1,6 @@
 # NFL Weekly Stadium Weather, 3-Book EV & SGP Copula Radar
 
-*Auto-updated via GitHub Actions (`2026-12-10 03:54 UTC`) using open-source `nflverse` data and live keyless NOAA `api.weather.gov` stadium forecasts.*
+*Auto-updated via GitHub Actions (`2026-12-10 04:05 UTC`) using open-source `nflverse` data and live keyless NOAA `api.weather.gov` stadium forecasts.*
 
 **Run the Full 6-Tab Excel (`.xlsx`) Engine & Multi-Book Line Shopper on Apify Store:**
 [NFL Prop EV, 3-Book Odds & SGP Calculator Excel](https://apify.com/dominic_the_analyst/nfl-odds-prop-sgp-calculator?utm_source=github&utm_medium=weekly_radar&utm_campaign=nfl_quant)
@@ -24,8 +24,8 @@ Fitted out-of-sample across 1,184 historical `nflverse` games (2021-2025 Weeks 4
 | **TB @ BAL** | M&T Bank Stadium | 2 mph, 41F (Cloudy) | `+0.00 pts` | NEUTRAL OUTDOOR |
 | **HOU @ WAS** | Northwest Stadium | 1 mph, 42F (Cloudy) | `+0.00 pts` | NEUTRAL OUTDOOR |
 | **IND @ PHI** | Lincoln Financial Field | 0 mph, 42F (Cloudy) | `+0.00 pts` | NEUTRAL OUTDOOR |
-| **NO @ CAR** | Bank of America Stadium | 2 mph, 49F (Light Rain) | `+0.00 pts` | NEUTRAL OUTDOOR |
-| **LA @ SF** | Levi's Stadium | 2 mph, 54F (Clear) | `+0.00 pts` | NEUTRAL OUTDOOR |
+| **NO @ CAR** | Bank of America Stadium | 2 mph, 49F (Light Rain Likely) | `+0.00 pts` | NEUTRAL OUTDOOR |
+| **LA @ SF** | Levi's Stadium | 2 mph, 52F (Clear) | `+0.00 pts` | NEUTRAL OUTDOOR |
 | **PIT @ JAX** | EverBank Stadium | 7 mph, 62F (Rain Likely) | `+0.00 pts` | NEUTRAL OUTDOOR |
 | **TEN @ DET** | DET Dome / Controlled Roof | Dome (70F) | `+0.00 pts` | INDOOR / PASS-FRIENDLY |
 | **LAC @ LV** | LV Dome / Controlled Roof | Dome (70F) | `+0.00 pts` | INDOOR / PASS-FRIENDLY |

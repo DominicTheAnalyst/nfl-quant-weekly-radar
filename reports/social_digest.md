@@ -1,4 +1,4 @@
-# Ready-to-Share Quant Digest (2026-12-10 03:54 UTC)
+# Ready-to-Share Quant Digest (2026-12-10 04:05 UTC)
 
 Top outdoor weather signal: **NYG @ SEA** at Lumen Field (15 mph wind, 55F, -0.96 pt calibrated v2.1 total adjustment). Run the full 6-tab Excel SGP & 3-book line shopper on Apify Store.
 
