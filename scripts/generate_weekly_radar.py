@@ -676,6 +676,16 @@ Fitted out-of-sample across 1,184 historical `nflverse` games (2021-2025 Weeks 4
     (repo_root / "README.md").write_text(report_md, encoding="utf-8")
     (reports_dir / "latest_nfl_weather_ev_radar.md").write_text(report_md, encoding="utf-8")
 
+    ledger_path = repo_root / "data" / "picks_ledger.json"
+    if ledger_path.exists():
+        try:
+            from tuesday_audit_and_calibrate import embed_ledger_in_readme, summarize_ledger
+
+            ledger_data = json.loads(ledger_path.read_text(encoding="utf-8"))
+            embed_ledger_in_readme(repo_root / "README.md", summarize_ledger(ledger_data))
+        except Exception:
+            pass
+
     social_md = f"""# Ready-to-Share Quant Digest ({stamp})
 
 {brief}

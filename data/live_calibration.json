@@ -1,0 +1,28 @@
+{
+  "schema_version": "1.0",
+  "alpha": 0.08,
+  "bounds": {
+    "min_weight": 0.03,
+    "max_weight": 0.35
+  },
+  "weights": {
+    "l5_hit": 0.22,
+    "l10_hit": 0.18,
+    "sim_def_hit": 0.18,
+    "usage_ftn": 0.16,
+    "def_matchup_pfr": 0.12,
+    "line_movement_clv": 0.08,
+    "weather_adj": 0.06
+  },
+  "sgp_haircut": {
+    "min": 0.15,
+    "max": 0.22
+  },
+  "kelly_sizing": {
+    "fraction": 0.25,
+    "min_units": 0.5,
+    "max_units": 1.5,
+    "parlay_units": 0.25
+  },
+  "history": []
+}

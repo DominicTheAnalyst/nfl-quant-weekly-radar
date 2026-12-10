@@ -1,0 +1,2109 @@
+#!/usr/bin/env python3
+"""
+Dynamic Spotlight NFL Schedule, 3-Stage Rolling Line-Movement Tracker,
+Multi-Source Injury/Usage/Matchup Scorer & 40,000-Draw Antithetic Student-t Copula SGP Engine.
+
+$0.00 runtime cost on public GitHub Actions + free-tier The Odds API (500 credits/mo)
++ keyless nflverse / ESPN / NOAA weather APIs + unbilled Gemini Flash Free Tier.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+import csv
+from datetime import datetime, timedelta, timezone
+import gzip
+import io
+import itertools
+import json
+import math
+import os
+from pathlib import Path
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import numpy as np
+
+from generate_weekly_radar import (
+    ACTOR_URL,
+    CHANNEL_CTA_BEAT,
+    NFL_TEAM_NAMES,
+    OUTDOOR_STADIUMS,
+    TASK_BASE,
+    USER_AGENT,
+    fetch_nws_wind,
+    http_get_text,
+    team_nickname,
+)
+
+ODDS_API_BASE = "https://api.the-odds-api.com/v4/sports/americanfootball_nfl"
+NWS_USER_AGENT = "DominicTheAnalyst-PrimetimeEngine/1.0 (dominictheanalyst@gmail.com)"
+ESPN_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+BOOK_KEYS = {
+    "fanduel": "FanDuel",
+    "draftkings": "DraftKings",
+    "betmgm": "BetMGM",
+    "williamhill_us": "Caesars",
+    "caesars": "Caesars",
+}
+
+CORE_MARKETS = [
+    "spreads",
+    "totals",
+    "player_pass_yds",
+    "player_rush_yds",
+    "player_reception_yds",
+    "player_receptions",
+]
+ALT_MARKETS = [
+    "player_pass_yds_alternate",
+    "player_rush_yds_alternate",
+    "player_reception_yds_alternate",
+]
+MIN_OPEN_REMAINING = 140
+MIN_RESERVE_LOCK_ONLY = 60
+
+FULL_TEAM_NAMES = {
+    "ARI": "Arizona Cardinals",
+    "ATL": "Atlanta Falcons",
+    "BAL": "Baltimore Ravens",
+    "BUF": "Buffalo Bills",
+    "CAR": "Carolina Panthers",
+    "CHI": "Chicago Bears",
+    "CIN": "Cincinnati Bengals",
+    "CLE": "Cleveland Browns",
+    "DAL": "Dallas Cowboys",
+    "DEN": "Denver Broncos",
+    "DET": "Detroit Lions",
+    "GB": "Green Bay Packers",
+    "HOU": "Houston Texans",
+    "IND": "Indianapolis Colts",
+    "JAX": "Jacksonville Jaguars",
+    "KC": "Kansas City Chiefs",
+    "LA": "Los Angeles Rams",
+    "LAR": "Los Angeles Rams",
+    "LAC": "Los Angeles Chargers",
+    "LV": "Las Vegas Raiders",
+    "MIA": "Miami Dolphins",
+    "MIN": "Minnesota Vikings",
+    "NE": "New England Patriots",
+    "NO": "New Orleans Saints",
+    "NYG": "New York Giants",
+    "NYJ": "New York Jets",
+    "PHI": "Philadelphia Eagles",
+    "PIT": "Pittsburgh Steelers",
+    "SEA": "Seattle Seahawks",
+    "SF": "San Francisco 49ers",
+    "TB": "Tampa Bay Buccaneers",
+    "TEN": "Tennessee Titans",
+    "WAS": "Washington Commanders",
+    "WSH": "Washington Commanders",
+}
+
+TEAM_NAME_TO_ABBR = {v.lower(): ("LA" if k == "LAR" else ("WAS" if k == "WSH" else k)) for k, v in FULL_TEAM_NAMES.items()}
+
+OUT_STATUSES = {"out", "doubtful", "inactive", "ir", "injured reserve", "pup", "suspended", "did not participate"}
+
+MARKET_TO_STAT = {
+    "player_pass_yds": "passing_yards",
+    "player_pass_yds_alternate": "passing_yards",
+    "player_rush_yds": "rushing_yards",
+    "player_rush_yds_alternate": "rushing_yards",
+    "player_reception_yds": "receiving_yards",
+    "player_reception_yds_alternate": "receiving_yards",
+    "player_receptions": "receptions",
+}
+
+MARKET_LABELS = {
+    "spreads": "Spread",
+    "totals": "Game Total",
+    "player_pass_yds": "Pass Yds",
+    "player_pass_yds_alternate": "Alt Pass Yds",
+    "player_rush_yds": "Rush Yds",
+    "player_rush_yds_alternate": "Alt Rush Yds",
+    "player_reception_yds": "Rec Yds",
+    "player_reception_yds_alternate": "Alt Rec Yds",
+    "player_receptions": "Receptions",
+}
+
+
+# ---------------------------------------------------------------------------
+# Basic numeric, odds, and timezone helpers
+# ---------------------------------------------------------------------------
+
+def _safe_float(val: object, default: float | None = None) -> float | None:
+    s = str(val or "").strip()
+    if not s or s.upper() in ("NA", "NAN", "NONE", "NULL"):
+        return default
+    try:
+        return float(s)
+    except ValueError:
+        return default
+
+
+def _safe_int(val: object, default: int | None = None) -> int | None:
+    f = _safe_float(val, None)
+    return int(round(f)) if f is not None else default
+
+
+def clamp(val: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, val))
+
+
+def american_to_implied(odds: int | float) -> float:
+    o = float(odds)
+    if o > 0:
+        return 100.0 / (o + 100.0)
+    if o < 0:
+        return (-o) / ((-o) + 100.0)
+    return 0.5
+
+
+def american_to_decimal(odds: int | float) -> float:
+    o = float(odds)
+    if o > 0:
+        return 1.0 + (o / 100.0)
+    if o < 0:
+        return 1.0 + (100.0 / (-o))
+    return 2.0
+
+
+def implied_to_american(prob: float) -> int:
+    p = clamp(prob, 0.01, 0.99)
+    if p >= 0.5:
+        return int(round(-100.0 * p / (1.0 - p)))
+    return int(round(100.0 * (1.0 - p) / p))
+
+
+def decimal_to_american(dec: float) -> int:
+    d = max(1.01, float(dec))
+    if d >= 2.0:
+        return int(round((d - 1.0) * 100.0))
+    return int(round(-100.0 / (d - 1.0)))
+
+
+def format_american(odds: int) -> str:
+    return f"+{odds}" if odds > 0 else f"{odds}"
+
+
+def normalize_player_name(name: str) -> str:
+    s = re.sub(r"[^a-z0-9 ]+", "", (name or "").lower()).strip()
+    s = re.sub(r"\b(jr|sr|ii|iii|iv|v)\b", "", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _nth_weekday_of_month(year: int, month: int, weekday: int, n: int) -> datetime:
+    d = datetime(year, month, 1)
+    offset = (weekday - d.weekday()) % 7
+    day = 1 + offset + 7 * (n - 1)
+    return datetime(year, month, day)
+
+
+def eastern_to_utc(gameday: str, gametime: str) -> datetime:
+    """Convert YYYY-MM-DD and HH:MM (US/Eastern) to UTC without requiring system tzdata."""
+    gt = (gametime or "13:00").strip()
+    if len(gt) == 4 and ":" in gt:
+        gt = "0" + gt
+    local_dt = datetime.strptime(f"{gameday.strip()} {gt[:5]}", "%Y-%m-%d %H:%M")
+    year = local_dt.year
+    # US DST: 2nd Sunday of March 02:00 to 1st Sunday of November 02:00
+    dst_start = _nth_weekday_of_month(year, 3, 6, 2).replace(hour=2, minute=0)
+    dst_end = _nth_weekday_of_month(year, 11, 6, 1).replace(hour=2, minute=0)
+    offset_hours = 4 if (dst_start <= local_dt < dst_end) else 5
+    return (local_dt + timedelta(hours=offset_hours)).replace(tzinfo=timezone.utc)
+
+
+def _canonical_abbr(abbr: str) -> str:
+    a = (abbr or "").strip().upper()
+    if a == "LAR":
+        return "LA"
+    if a == "WSH":
+        return "WAS"
+    return a
+
+
+# ---------------------------------------------------------------------------
+# Spotlight Schedule Detection (games.csv)
+# ---------------------------------------------------------------------------
+
+def fetch_games_csv(offline_demo: bool = False) -> list[dict]:
+    if offline_demo:
+        now = datetime.now(timezone.utc)
+        gd = (now + timedelta(hours=18)).strftime("%Y-%m-%d")
+        return [
+            {
+                "game_id": "2026_14_MIN_NE",
+                "season": "2026",
+                "game_type": "REG",
+                "week": "14",
+                "gameday": gd,
+                "weekday": "Thursday",
+                "gametime": "20:15",
+                "away_team": "MIN",
+                "home_team": "NE",
+                "location": "Home",
+                "spread_line": "-4.5",
+                "total_line": "39.5",
+                "away_score": "",
+                "home_score": "",
+                "away_rest": "4",
+                "home_rest": "4",
+                "surface": "fieldturf",
+                "roof": "outdoors",
+            }
+        ]
+    for attempt in range(2):
+        try:
+            text = http_get_text("https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv")
+            return list(csv.DictReader(io.StringIO(text)))
+        except Exception:
+            if attempt == 0:
+                time.sleep(1.5)
+    return []
+
+
+def compute_team_win_pcts(games: list[dict], season: int) -> dict[tuple[int, str], float]:
+    """Compute pre-week win percentage for each (week, team) in the season."""
+    records: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])  # [wins, games]
+    by_week: dict[int, list[dict]] = defaultdict(list)
+    for g in games:
+        if _safe_int(g.get("season")) == season:
+            w = _safe_int(g.get("week"), 0) or 0
+            by_week[w].append(g)
+
+    win_pct_by_week: dict[tuple[int, str], float] = {}
+    for w in sorted(by_week):
+        for g in by_week[w]:
+            for side in ("away_team", "home_team"):
+                t = _canonical_abbr(g.get(side, ""))
+                wins, gp = records[t]
+                win_pct_by_week[(w, t)] = (wins / gp) if gp > 0 else 0.500
+        for g in by_week[w]:
+            a_sc = _safe_float(g.get("away_score"))
+            h_sc = _safe_float(g.get("home_score"))
+            if a_sc is None or h_sc is None:
+                continue
+            away = _canonical_abbr(g.get("away_team", ""))
+            home = _canonical_abbr(g.get("home_team", ""))
+            records[away][1] += 1.0
+            records[home][1] += 1.0
+            if a_sc > h_sc:
+                records[away][0] += 1.0
+            elif h_sc > a_sc:
+                records[home][0] += 1.0
+            else:
+                records[away][0] += 0.5
+                records[home][0] += 0.5
+    return win_pct_by_week
+
+
+def detect_spotlight_games(games: list[dict]) -> list[dict]:
+    """
+    Identify all Spotlight NFL games from nflverse games.csv:
+    - All postseason games (game_type != "REG")
+    - All non-Sunday REG games (Tue, Wed, Thu, Fri, Sat, Mon)
+    - All Sunday International / neutral-site / early (<11:30 AM ET) standalone games
+    - All Sunday Night Football (>= 7:30 PM ET)
+    - #1 Sunday 4:00-4:45 PM ET Game of the Week per (season, week)
+      ranked by (away_win_pct + home_win_pct) * 10 - abs(spread_line)
+    """
+    seasons = sorted({_safe_int(g.get("season"), 0) for g in games if _safe_int(g.get("season"))})
+    win_pcts: dict[tuple[int, int, str], float] = {}
+    for s in seasons:
+        wp_map = compute_team_win_pcts(games, s)
+        for (w, t), pct in wp_map.items():
+            win_pcts[(s, w, t)] = pct
+
+    gotw_candidates: dict[tuple[int, int], list[tuple[float, dict]]] = defaultdict(list)
+    spotlights: dict[str, dict] = {}
+
+    for g in games:
+        game_id = (g.get("game_id") or "").strip()
+        gameday = (g.get("gameday") or "").strip()
+        gametime = (g.get("gametime") or "13:00").strip()
+        if len(gametime) == 4 and ":" in gametime:
+            gametime = "0" + gametime
+        if not game_id or not gameday:
+            continue
+
+        season = _safe_int(g.get("season"), 0) or 0
+        week = _safe_int(g.get("week"), 0) or 0
+        game_type = (g.get("game_type") or "REG").strip().upper()
+        weekday = (g.get("weekday") or "").strip()
+        if not weekday:
+            weekday = datetime.strptime(gameday, "%Y-%m-%d").strftime("%A")
+        location = (g.get("location") or "Home").strip()
+        away = _canonical_abbr(g.get("away_team", ""))
+        home = _canonical_abbr(g.get("home_team", ""))
+        spread_line = _safe_float(g.get("spread_line"), 0.0) or 0.0
+
+        try:
+            kickoff_utc = eastern_to_utc(gameday, gametime)
+        except ValueError:
+            continue
+
+        enriched = dict(g)
+        enriched["away_team"] = away
+        enriched["home_team"] = home
+        enriched["gametime_norm"] = gametime[:5]
+        enriched["weekday_norm"] = weekday
+        enriched["kickoff_utc"] = kickoff_utc.isoformat()
+
+        if game_type != "REG":
+            enriched["spotlight_reason"] = f"Postseason ({game_type})"
+            spotlights[game_id] = enriched
+            continue
+
+        if weekday.lower() != "sunday":
+            if weekday.lower() == "thursday":
+                reason = "Thursday Night Football"
+            elif weekday.lower() == "monday":
+                reason = "Monday Night Football"
+            else:
+                reason = f"{weekday} Standalone"
+            enriched["spotlight_reason"] = reason
+            spotlights[game_id] = enriched
+            continue
+
+        if location.lower() == "neutral" or gametime[:5] < "11:30":
+            enriched["spotlight_reason"] = "Sunday International / Early Standalone"
+            spotlights[game_id] = enriched
+            continue
+
+        if gametime[:5] >= "19:30":
+            enriched["spotlight_reason"] = "Sunday Night Football"
+            spotlights[game_id] = enriched
+            continue
+
+        if "16:00" <= gametime[:5] <= "16:45":
+            away_wp = win_pcts.get((season, week, away), 0.5)
+            home_wp = win_pcts.get((season, week, home), 0.5)
+            gotw_score = (away_wp + home_wp) * 10.0 - abs(spread_line)
+            gotw_candidates[(season, week)].append((gotw_score, enriched))
+
+    for key, cands in gotw_candidates.items():
+        cands.sort(key=lambda item: item[0], reverse=True)
+        score, winner = cands[0]
+        winner["spotlight_reason"] = "Sunday Game of the Week"
+        winner["gotw_score"] = round(score, 3)
+        spotlights[winner["game_id"]] = winner
+
+    return sorted(spotlights.values(), key=lambda x: x["kickoff_utc"])
+
+
+def determine_checkpoint(kickoff_utc: datetime, now_utc: datetime) -> str | None:
+    mins = (kickoff_utc - now_utc).total_seconds() / 60.0
+    if 35.0 <= mins <= 110.0:
+        return "lock"
+    if 210.0 <= mins <= 480.0:
+        return "mid"
+    if 840.0 <= mins <= 1560.0:
+        return "open"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# The Odds API v4 Client + Budget State Guardrails
+# ---------------------------------------------------------------------------
+
+def load_budget_state(data_dir: Path) -> dict:
+    p = data_dir / "odds_budget_state.json"
+    if p.exists():
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {"requests_remaining": 500, "requests_used": 0, "updated_at_utc": None}
+
+
+def save_budget_state(data_dir: Path, remaining: int, used: int | None = None) -> None:
+    p = data_dir / "odds_budget_state.json"
+    prev = load_budget_state(data_dir)
+    payload = {
+        "requests_remaining": int(remaining),
+        "requests_used": int(used) if used is not None else int(prev.get("requests_used", 0)),
+        "updated_at_utc": datetime.now(timezone.utc).isoformat(),
+    }
+    p.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def select_markets_for_checkpoint(checkpoint: str, requests_remaining: int) -> list[str]:
+    """
+    Auto-throttle markets based on remaining monthly free-tier Odds API credits:
+    - remaining < 60 and checkpoint != 'lock': [] (skip; reserve strictly for lock)
+    - remaining >= 140: Core + Alternates (9 markets)
+    - remaining < 140 and checkpoint == 'open': ['spreads', 'totals'] (2 credits)
+    - otherwise: Core 6 markets
+    """
+    if requests_remaining < MIN_RESERVE_LOCK_ONLY and checkpoint != "lock":
+        return []
+    if requests_remaining >= MIN_OPEN_REMAINING:
+        return CORE_MARKETS + ALT_MARKETS
+    if checkpoint == "open":
+        return ["spreads", "totals"]
+    return list(CORE_MARKETS)
+
+
+def _http_get_json_with_headers(url: str, timeout: int = 25) -> tuple[dict | list, dict[str, str]]:
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        headers = {k.lower(): v for k, v in resp.headers.items()}
+        body = json.loads(resp.read().decode("utf-8"))
+        return body, headers
+
+
+def find_odds_event_id(api_key: str, away_abbr: str, home_abbr: str, kickoff_utc: datetime) -> str | None:
+    """0-credit call to list active NFL events and match team names + kickoff time."""
+    url = f"{ODDS_API_BASE}/events?apiKey={urllib.parse.quote(api_key)}"
+    events, _ = _http_get_json_with_headers(url)
+    away_full = FULL_TEAM_NAMES.get(_canonical_abbr(away_abbr), "").lower()
+    home_full = FULL_TEAM_NAMES.get(_canonical_abbr(home_abbr), "").lower()
+
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        ev_away = str(ev.get("away_team", "")).lower()
+        ev_home = str(ev.get("home_team", "")).lower()
+        if ev_away == away_full and ev_home == home_full:
+            ct = str(ev.get("commence_time", ""))
+            try:
+                ev_dt = datetime.fromisoformat(ct.replace("Z", "+00:00"))
+                if abs((ev_dt - kickoff_utc).total_seconds()) <= 12 * 3600:
+                    return str(ev.get("id"))
+            except Exception:
+                return str(ev.get("id"))
+    return None
+
+
+def normalize_odds_quotes(event_payload: dict, away_abbr: str, home_abbr: str) -> list[dict]:
+    """
+    Extract strictly real posted quotes across FanDuel, DraftKings, BetMGM, and Caesars.
+    Aggregates per (market, entity, side, line) into avg_american_odds & best_book.
+    """
+    away_abbr = _canonical_abbr(away_abbr)
+    home_abbr = _canonical_abbr(home_abbr)
+    grouped: dict[tuple[str, str, str, float], list[tuple[str, int]]] = defaultdict(list)
+
+    for bk in event_payload.get("bookmakers", []):
+        bk_key = str(bk.get("key", "")).lower()
+        bk_title = str(bk.get("title", "")).lower()
+        book_name = BOOK_KEYS.get(bk_key)
+        if not book_name and "caesar" in bk_title:
+            book_name = "Caesars"
+        if not book_name:
+            continue
+
+        for mkt in bk.get("markets", []):
+            mkt_key = str(mkt.get("key", "")).strip()
+            for out in mkt.get("outcomes", []):
+                price = _safe_int(out.get("price"))
+                point = _safe_float(out.get("point"))
+                if price is None or point is None:
+                    continue
+                out_name = str(out.get("name", "")).strip()
+                desc = str(out.get("description", "")).strip()
+
+                if mkt_key == "spreads":
+                    abbr = TEAM_NAME_TO_ABBR.get(out_name.lower(), out_name)
+                    entity = abbr
+                    side = "Home" if abbr == home_abbr else "Away"
+                    grouped[(mkt_key, entity, side, float(point))].append((book_name, price))
+                elif mkt_key == "totals":
+                    side = out_name.title()
+                    if side not in ("Over", "Under"):
+                        continue
+                    grouped[(mkt_key, f"{away_abbr}@{home_abbr}", side, float(point))].append((book_name, price))
+                else:
+                    if not desc:
+                        continue
+                    side = out_name.title()
+                    if side not in ("Over", "Under"):
+                        continue
+                    grouped[(mkt_key, desc, side, float(point))].append((book_name, price))
+
+    quotes: list[dict] = []
+    for (mkt_key, entity, side, line), book_prices in grouped.items():
+        # Deduplicate per book if needed
+        by_book: dict[str, int] = {}
+        for bname, pr in book_prices:
+            if bname not in by_book or pr > by_book[bname]:
+                by_book[bname] = pr
+        if not by_book:
+            continue
+
+        implied_list = [american_to_implied(pr) for pr in by_book.values()]
+        avg_imp = sum(implied_list) / len(implied_list)
+        avg_odds = implied_to_american(avg_imp)
+        best_book, best_odds = max(by_book.items(), key=lambda kv: kv[1])
+
+        quotes.append(
+            {
+                "market": mkt_key,
+                "entity": entity,
+                "side": side,
+                "line": round(line, 2),
+                "books": by_book,
+                "book_count": len(by_book),
+                "avg_implied_prob": round(avg_imp, 5),
+                "avg_american_odds": int(avg_odds),
+                "best_book": best_book,
+                "best_american_odds": int(best_odds),
+            }
+        )
+    return quotes
+
+
+def fetch_event_odds_live(
+    api_key: str,
+    event_id: str,
+    markets: list[str],
+    data_dir: Path,
+) -> tuple[dict | None, int | None]:
+    """Query per-event Odds API v4 with graceful fallback if alt markets aren't posted yet."""
+    if not markets:
+        return None, None
+    attempts = [markets]
+    core_only = [m for m in markets if m in CORE_MARKETS]
+    if core_only and core_only != markets:
+        attempts.append(core_only)
+    basic = [m for m in markets if m in ("spreads", "totals")]
+    if basic and basic not in attempts:
+        attempts.append(basic)
+
+    last_remaining: int | None = None
+    for mkt_list in attempts:
+        mkt_str = ",".join(mkt_list)
+        url = (
+            f"{ODDS_API_BASE}/events/{urllib.parse.quote(event_id)}/odds"
+            f"?apiKey={urllib.parse.quote(api_key)}&regions=us&oddsFormat=american&markets={mkt_str}"
+        )
+        try:
+            payload, headers = _http_get_json_with_headers(url)
+            rem = _safe_int(headers.get("x-requests-remaining"))
+            used = _safe_int(headers.get("x-requests-used"))
+            if rem is not None:
+                last_remaining = rem
+                save_budget_state(data_dir, rem, used)
+            return payload if isinstance(payload, dict) else None, last_remaining
+        except urllib.error.HTTPError as exc:
+            if exc.code == 422:
+                # Market not supported/available for this event yet; try narrower list
+                continue
+            raise
+    return None, last_remaining
+
+
+# ---------------------------------------------------------------------------
+# Live Injuries & News (nflverse + ESPN)
+# ---------------------------------------------------------------------------
+
+def fetch_injuries_and_news(season: int, week: int, away_abbr: str, home_abbr: str, offline_demo: bool = False) -> dict:
+    out_players: dict[str, dict] = {}
+    questionable_players: dict[str, dict] = {}
+    news_headlines: list[str] = []
+    target_teams = {_canonical_abbr(away_abbr), _canonical_abbr(home_abbr)}
+
+    if offline_demo:
+        return {
+            "out_players": {},
+            "questionable_players": {},
+            "news_headlines": [f"{team_nickname(away_abbr)} at {team_nickname(home_abbr)} offline demo mode"],
+        }
+
+    # 1. nflverse injuries CSV
+    try:
+        inj_url = f"https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_{season}.csv"
+        csv_text = http_get_text(inj_url, ua=ESPN_BROWSER_UA, timeout=20)
+        for row in csv.DictReader(io.StringIO(csv_text)):
+            tm = _canonical_abbr(row.get("team", ""))
+            rw = _safe_int(row.get("week"))
+            if tm not in target_teams or rw != week:
+                continue
+            name = (row.get("full_name") or "").strip()
+            status = (row.get("report_status") or row.get("practice_status") or "").strip()
+            if not name or not status:
+                continue
+            norm = normalize_player_name(name)
+            rec = {
+                "name": name,
+                "team": tm,
+                "position": (row.get("position") or "").strip().upper(),
+                "status": status,
+                "injury": (row.get("report_primary_injury") or "").strip(),
+                "source": "nflverse",
+            }
+            if status.lower() in OUT_STATUSES:
+                out_players[norm] = rec
+            elif "questionable" in status.lower():
+                questionable_players[norm] = rec
+    except Exception:
+        pass
+
+    # 2. ESPN keyless injuries JSON (more up-to-the-minute on game day!)
+    try:
+        req = urllib.request.Request(
+            "https://site.api.espn.com/apis/site/v2/sports/football/nfl/injuries",
+            headers={"User-Agent": ESPN_BROWSER_UA, "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            espn_inj = json.loads(resp.read().decode("utf-8"))
+        for team_blk in espn_inj.get("injuries", []):
+            disp = str(team_blk.get("displayName", "")).lower()
+            tm = TEAM_NAME_TO_ABBR.get(disp)
+            if tm not in target_teams:
+                continue
+            for item in team_blk.get("injuries", []):
+                ath = item.get("athlete", {})
+                name = str(ath.get("displayName", "")).strip()
+                pos = str((ath.get("position") or {}).get("abbreviation", "")).strip().upper()
+                status = str(item.get("status", "")).strip()
+                if not name or not status:
+                    continue
+                norm = normalize_player_name(name)
+                rec = {
+                    "name": name,
+                    "team": tm,
+                    "position": pos,
+                    "status": status,
+                    "injury": str((item.get("details") or {}).get("type", "")).strip(),
+                    "source": "espn",
+                }
+                if status.lower() in OUT_STATUSES:
+                    out_players[norm] = rec
+                elif "questionable" in status.lower() and norm not in out_players:
+                    questionable_players[norm] = rec
+    except Exception:
+        pass
+
+    # 3. ESPN keyless news JSON (?limit=25)
+    try:
+        req = urllib.request.Request(
+            "https://site.api.espn.com/apis/site/v2/sports/football/nfl/news?limit=25",
+            headers={"User-Agent": ESPN_BROWSER_UA, "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            news_json = json.loads(resp.read().decode("utf-8"))
+        nick_away = team_nickname(away_abbr).lower()
+        nick_home = team_nickname(home_abbr).lower()
+        for art in news_json.get("articles", []):
+            hl = str(art.get("headline", "")).strip()
+            desc = str(art.get("description", "")).strip()
+            blob = f"{hl} {desc}".lower()
+            if nick_away in blob or nick_home in blob:
+                news_headlines.append(hl)
+            # Also catch late-breaking "inactive" / "ruled out" alerts for out_players check
+    except Exception:
+        pass
+
+    return {
+        "out_players": out_players,
+        "questionable_players": questionable_players,
+        "news_headlines": news_headlines[:5],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Real nflverse Feature Data Loaders (Weekly Stats, Snaps, FTN, PFR, PBP)
+# ---------------------------------------------------------------------------
+
+def _stream_csv_rows(url: str, gz: bool = False) -> list[dict]:
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "*/*"})
+    with urllib.request.urlopen(req, timeout=35) as resp:
+        if gz:
+            with gzip.GzipFile(fileobj=resp) as gz_f:
+                wrapper = io.TextIOWrapper(gz_f, encoding="utf-8", errors="replace")
+                return list(csv.DictReader(wrapper))
+        wrapper = io.TextIOWrapper(resp, encoding="utf-8", errors="replace")
+        return list(csv.DictReader(wrapper))
+
+
+def load_player_history(season: int, week: int, target_teams: set[str], offline_demo: bool = False) -> dict:
+    """
+    Load historical weekly player stats, snap counts, FTN charting, PFR defense stats,
+    and PBP defense tiers from open-source nflverse releases.
+    """
+    if offline_demo:
+        return {
+            "player_games": {},
+            "player_snaps": {},
+            "ftn_usage": {},
+            "team_box_rate": {},
+            "def_tiers": {},
+            "pfr_def": {},
+        }
+
+    seasons_to_load = [season] if week >= 11 else [season - 1, season]
+    player_games: dict[str, list[dict]] = defaultdict(list)
+    player_id_to_norm: dict[str, str] = {}
+
+    for s in seasons_to_load:
+        urls = [
+            f"https://github.com/nflverse/nflverse-data/releases/download/stats_player/stats_player_week_{s}.csv",
+            f"https://github.com/nflverse/nflverse-data/releases/download/player_stats/player_stats_{s}.csv",
+        ]
+        rows: list[dict] = []
+        for u in urls:
+            try:
+                rows = _stream_csv_rows(u)
+                if rows:
+                    break
+            except Exception:
+                continue
+        for r in rows:
+            s_val = _safe_int(r.get("season"), s) or s
+            w_val = _safe_int(r.get("week"), 0) or 0
+            if s_val == season and w_val >= week:
+                continue
+            pname = (r.get("player_display_name") or r.get("player_name") or "").strip()
+            if not pname:
+                continue
+            tm = _canonical_abbr(r.get("team") or r.get("recent_team") or "")
+            opp = _canonical_abbr(r.get("opponent_team") or "")
+            rec = {
+                "season": s_val,
+                "week": w_val,
+                "game_id": (r.get("game_id") or "").strip(),
+                "player_id": (r.get("player_id") or "").strip(),
+                "player_name": pname,
+                "position": (r.get("position") or "").strip().upper(),
+                "team": tm,
+                "opponent": opp,
+                "passing_yards": _safe_float(r.get("passing_yards"), 0.0) or 0.0,
+                "rushing_yards": _safe_float(r.get("rushing_yards"), 0.0) or 0.0,
+                "receiving_yards": _safe_float(r.get("receiving_yards"), 0.0) or 0.0,
+                "receptions": _safe_float(r.get("receptions"), 0.0) or 0.0,
+                "targets": _safe_float(r.get("targets"), 0.0) or 0.0,
+                "carries": _safe_float(r.get("carries"), 0.0) or 0.0,
+                "target_share": _safe_float(r.get("target_share"), 0.0) or 0.0,
+            }
+            norm_n = normalize_player_name(pname)
+            if rec["player_id"]:
+                player_id_to_norm[rec["player_id"]] = norm_n
+            player_games[norm_n].append(rec)
+
+    for k in player_games:
+        player_games[k].sort(key=lambda x: (x["season"], x["week"]))
+
+    # Snap counts (current season)
+    player_snaps: dict[str, list[float]] = defaultdict(list)
+    try:
+        snap_rows = _stream_csv_rows(
+            f"https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_{season}.csv"
+        )
+        snap_rows.sort(key=lambda r: (_safe_int(r.get("season"), 0) or 0, _safe_int(r.get("week"), 0) or 0))
+        for r in snap_rows:
+            w_val = _safe_int(r.get("week"), 0) or 0
+            if w_val >= week:
+                continue
+            tm = _canonical_abbr(r.get("team", ""))
+            if tm not in target_teams:
+                continue
+            pct = _safe_float(r.get("offense_pct"))
+            pname = (r.get("player") or "").strip()
+            if pct is not None and pname:
+                player_snaps[normalize_player_name(pname)].append(pct)
+    except Exception:
+        pass
+
+    # PBP (stream current season for def tiers + FTN play join)
+    def_pass_epa: dict[str, list[float]] = defaultdict(list)
+    def_rush_epa: dict[str, list[float]] = defaultdict(list)
+    def_pass_yds_game: dict[tuple[str, str], float] = defaultdict(float)
+    def_rush_yds_game: dict[tuple[str, str], float] = defaultdict(float)
+    pbp_play_lookup: dict[tuple[str, str], dict] = {}
+    pbp_scramble_rates: dict[str, list[int]] = defaultdict(list)
+
+    try:
+        pbp_url = f"https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_{season}.csv.gz"
+        req = urllib.request.Request(pbp_url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            with gzip.GzipFile(fileobj=resp) as gz_f:
+                reader = csv.DictReader(io.TextIOWrapper(gz_f, encoding="utf-8", errors="replace"))
+                for r in reader:
+                    w_val = _safe_int(r.get("week"), 0) or 0
+                    if w_val >= week:
+                        continue
+                    defteam = _canonical_abbr(r.get("defteam", ""))
+                    posteam = _canonical_abbr(r.get("posteam", ""))
+                    gid = (r.get("game_id") or "").strip()
+                    pid = (r.get("play_id") or "").strip()
+                    epa = _safe_float(r.get("epa"))
+                    yds = _safe_float(r.get("yards_gained"), 0.0) or 0.0
+                    is_pass = r.get("pass_attempt") == "1"
+                    is_rush = r.get("rush_attempt") == "1"
+
+                    if defteam and epa is not None:
+                        if is_pass:
+                            def_pass_epa[defteam].append(epa)
+                            def_pass_yds_game[(defteam, gid)] += yds
+                        elif is_rush:
+                            def_rush_epa[defteam].append(epa)
+                            def_rush_yds_game[(defteam, gid)] += yds
+
+                    if posteam in target_teams or defteam in target_teams:
+                        if is_pass and r.get("passer_player_name"):
+                            pbp_scramble_rates[posteam].append(1 if r.get("qb_scramble") == "1" else 0)
+                        pbp_play_lookup[(gid, pid)] = {
+                            "posteam": posteam,
+                            "defteam": defteam,
+                            "receiver": (r.get("receiver_player_name") or "").strip(),
+                            "receiver_id": (r.get("receiver_player_id") or "").strip(),
+                            "passer": (r.get("passer_player_name") or "").strip(),
+                            "rusher": (r.get("rusher_player_name") or "").strip(),
+                            "is_pass": is_pass,
+                            "is_rush": is_rush,
+                        }
+    except Exception:
+        pass
+
+    # Rank teams into Top-10 / Mid-12 / Bottom-10 defense tiers (lower EPA allowed = tougher defense)
+    def _rank_tiers(epa_map: dict[str, list[float]]) -> dict[str, str]:
+        means = [(tm, sum(vals) / len(vals)) for tm, vals in epa_map.items() if vals]
+        means.sort(key=lambda kv: kv[1])  # lowest EPA allowed first = Top-10 toughest
+        tiers: dict[str, str] = {}
+        n = len(means)
+        for idx, (tm, _) in enumerate(means):
+            if idx < max(1, n // 3):
+                tiers[tm] = "Top-10"
+            elif idx < max(2, (2 * n) // 3):
+                tiers[tm] = "Mid-12"
+            else:
+                tiers[tm] = "Bottom-10"
+        return tiers
+
+    def_tiers = {
+        "pass": _rank_tiers(def_pass_epa),
+        "rush": _rank_tiers(def_rush_epa),
+        "pass_epa_mean": {tm: round(sum(v) / len(v), 4) for tm, v in def_pass_epa.items() if v},
+        "rush_epa_mean": {tm: round(sum(v) / len(v), 4) for tm, v in def_rush_epa.items() if v},
+    }
+
+    # FTN charting (1st/2nd read share, QB out of pocket, stacked box rate)
+    ftn_pass_reads: dict[str, list[int]] = defaultdict(list)  # [is_read_1_or_2]
+    ftn_oop: dict[str, list[int]] = defaultdict(list)
+    team_box: dict[str, list[int]] = defaultdict(list)
+    try:
+        ftn_rows = _stream_csv_rows(
+            f"https://github.com/nflverse/nflverse-data/releases/download/ftn_charting/ftn_charting_{season}.csv"
+        )
+        for r in ftn_rows:
+            w_val = _safe_int(r.get("week"), 0) or 0
+            if w_val >= week:
+                continue
+            gid = (r.get("nflverse_game_id") or "").strip()
+            pid = (r.get("nflverse_play_id") or "").strip()
+            pbp_meta = pbp_play_lookup.get((gid, pid))
+            if not pbp_meta:
+                continue
+            read_t = (r.get("read_thrown") or "").strip().upper()
+            oop = (r.get("is_qb_out_of_pocket") or "").strip().upper() == "TRUE"
+            box = _safe_int(r.get("n_defense_box"), 0) or 0
+
+            if pbp_meta["is_pass"]:
+                posteam = pbp_meta["posteam"]
+                ftn_oop[posteam].append(1 if oop else 0)
+                rec_id = pbp_meta.get("receiver_id", "")
+                rec_norm = player_id_to_norm.get(rec_id) or (
+                    normalize_player_name(pbp_meta["receiver"]) if pbp_meta["receiver"] else ""
+                )
+                if rec_norm and read_t in {"1", "2", "3", "3+", "CHK", "DES"}:
+                    ftn_pass_reads[rec_norm].append(1 if read_t in {"1", "2"} else 0)
+            if pbp_meta["is_rush"] and box > 0:
+                team_box[pbp_meta["defteam"]].append(1 if box >= 8 else 0)
+    except Exception:
+        pass
+
+    # Fallback if current-week/season FTN lags
+    for tm, scrambles in pbp_scramble_rates.items():
+        if tm not in ftn_oop and scrambles:
+            ftn_oop[tm] = scrambles
+
+    ftn_usage = {
+        "player_first2_read_rate": {
+            k: round(sum(v) / len(v), 3) for k, v in ftn_pass_reads.items() if len(v) >= 5
+        },
+        "team_oop_rate": {k: round(sum(v) / len(v), 3) for k, v in ftn_oop.items() if v},
+        "team_stacked_box_rate": {k: round(sum(v) / len(v), 3) for k, v in team_box.items() if v},
+    }
+
+    # PFR Advanced Defense stats
+    pfr_def: dict[str, dict] = {}
+    try:
+        pfr_rows = _stream_csv_rows(
+            f"https://github.com/nflverse/nflverse-data/releases/download/pfr_advstats/advstats_week_def_{season}.csv"
+        )
+        agg: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+        for r in pfr_rows:
+            w_val = _safe_int(r.get("week"), 0) or 0
+            if w_val >= week:
+                continue
+            tm = _canonical_abbr(r.get("team", ""))
+            if tm not in target_teams:
+                continue
+            tgts = _safe_float(r.get("def_targets"), 0.0) or 0.0
+            tkls = _safe_float(r.get("def_tackles_combined"), 0.0) or 0.0
+            if tgts > 0:
+                for col in ("def_completion_pct", "def_yards_allowed_per_tgt", "def_passer_rating_allowed"):
+                    val = _safe_float(r.get(col))
+                    if val is not None:
+                        if col == "def_completion_pct" and val <= 1.0:
+                            val *= 100.0
+                        agg[tm][col].append(val)
+            if tkls > 0:
+                val = _safe_float(r.get("def_missed_tackle_pct"))
+                if val is not None:
+                    if val <= 1.0:
+                        val *= 100.0
+                    agg[tm]["def_missed_tackle_pct"].append(val)
+        for tm, cols in agg.items():
+            pfr_def[tm] = {
+                "cmp_pct_allowed": round(sum(cols["def_completion_pct"]) / max(1, len(cols["def_completion_pct"])), 1)
+                if cols["def_completion_pct"]
+                else 64.0,
+                "yds_per_tgt": round(sum(cols["def_yards_allowed_per_tgt"]) / max(1, len(cols["def_yards_allowed_per_tgt"])), 2)
+                if cols["def_yards_allowed_per_tgt"]
+                else 7.2,
+                "passer_rating_allowed": round(sum(cols["def_passer_rating_allowed"]) / max(1, len(cols["def_passer_rating_allowed"])), 1)
+                if cols["def_passer_rating_allowed"]
+                else 90.0,
+                "missed_tackle_pct": round(sum(cols["def_missed_tackle_pct"]) / max(1, len(cols["def_missed_tackle_pct"])), 1)
+                if cols["def_missed_tackle_pct"]
+                else 9.5,
+            }
+    except Exception:
+        pass
+
+    return {
+        "player_games": dict(player_games),
+        "player_snaps": dict(player_snaps),
+        "ftn_usage": ftn_usage,
+        "def_tiers": def_tiers,
+        "pfr_def": pfr_def,
+    }
+
+
+def fetch_kickoff_weather(home_abbr: str, kickoff_utc: datetime, offline_demo: bool = False) -> dict:
+    home = _canonical_abbr(home_abbr)
+    if home not in OUTDOOR_STADIUMS:
+        return {
+            "venue": f"{home} Dome / Controlled Roof",
+            "is_indoor": True,
+            "wind_mph": 0.0,
+            "temp_f": 70,
+            "forecast": "Indoor / Dome",
+            "wind_adj_pts": 0.0,
+        }
+    venue, lat, lon = OUTDOOR_STADIUMS[home]
+    if offline_demo:
+        return {
+            "venue": venue,
+            "is_indoor": False,
+            "wind_mph": 4.0,
+            "temp_f": 34,
+            "forecast": "Clear",
+            "wind_adj_pts": 0.0,
+        }
+    try:
+        pts = json.loads(http_get_text(f"https://api.weather.gov/points/{lat:.4f},{lon:.4f}", ua=NWS_USER_AGENT))
+        fc = json.loads(http_get_text(pts["properties"]["forecastHourly"], ua=NWS_USER_AGENT))
+        periods = fc["properties"]["periods"]
+        best_p = periods[0]
+        best_diff = float("inf")
+        for p in periods:
+            try:
+                p_dt = datetime.fromisoformat(str(p["startTime"]))
+                diff = abs((p_dt - kickoff_utc).total_seconds())
+                if diff < best_diff:
+                    best_diff = diff
+                    best_p = p
+            except Exception:
+                continue
+        raw_wind = str(best_p.get("windSpeed", "6 mph"))
+        nums = [float(tok) for tok in raw_wind.replace("to", " ").split() if tok.replace(".", "", 1).isdigit()]
+        wind_mph = max(nums) if nums else 6.0
+        temp_f = int(best_p.get("temperature", 45))
+        short_fc = str(best_p.get("shortForecast", "Clear"))[:28]
+        wind_adj = round(-0.3197 * max(0.0, wind_mph - 12.0), 2)
+        if abs(wind_adj) < 0.005:
+            wind_adj = 0.0
+        return {
+            "venue": venue,
+            "is_indoor": False,
+            "wind_mph": wind_mph,
+            "temp_f": temp_f,
+            "forecast": short_fc,
+            "wind_adj_pts": wind_adj,
+        }
+    except Exception:
+        nws = fetch_nws_wind(lat, lon)
+        if nws:
+            wind_mph, temp_f, short_fc = nws
+            wind_adj = round(-0.3197 * max(0.0, wind_mph - 12.0), 2)
+            return {
+                "venue": venue,
+                "is_indoor": False,
+                "wind_mph": wind_mph,
+                "temp_f": temp_f,
+                "forecast": short_fc,
+                "wind_adj_pts": 0.0 if abs(wind_adj) < 0.005 else wind_adj,
+            }
+        return {
+            "venue": venue,
+            "is_indoor": False,
+            "wind_mph": 0.0,
+            "temp_f": 45,
+            "forecast": "NWS Unavailable",
+            "wind_adj_pts": 0.0,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Candidate Scoring, Line-Movement Tracking & Injury Redistribution
+# ---------------------------------------------------------------------------
+
+def compute_injury_share_boosts(
+    player_games: dict[str, list[dict]],
+    out_players: dict[str, dict],
+    team_abbr: str,
+) -> dict[str, float]:
+    """
+    When an active-rotation teammate (>=10% target/carry share) is OUT,
+    redistribute 70% of vacated share proportionally across remaining healthy teammates.
+    """
+    boosts: dict[str, float] = {}
+    team_abbr = _canonical_abbr(team_abbr)
+
+    team_players: list[tuple[str, str, float, float]] = []
+    for norm_name, rows in player_games.items():
+        recent = [r for r in rows if r["team"] == team_abbr][-5:]
+        if not recent:
+            continue
+        pos = recent[-1]["position"]
+        avg_tgt_share = sum(r["target_share"] for r in recent) / len(recent)
+        avg_carries = sum(r["carries"] for r in recent) / len(recent)
+        team_players.append((norm_name, pos, avg_tgt_share, avg_carries))
+
+    # Passing/receiving share redistribution (WR/TE)
+    vacated_tgt = sum(ts for nm, pos, ts, _ in team_players if nm in out_players and ts >= 0.10)
+    healthy_rec = [(nm, ts) for nm, pos, ts, _ in team_players if nm not in out_players and pos in ("WR", "TE", "RB") and ts > 0.03]
+    rec_pool = sum(ts for _, ts in healthy_rec)
+    if vacated_tgt > 0 and rec_pool > 0:
+        for nm, ts in healthy_rec:
+            boost = min(0.12, (0.70 * vacated_tgt) * (ts / rec_pool))
+            boosts[nm] = round(boosts.get(nm, 0.0) + boost, 4)
+
+    # Rush share redistribution (RB)
+    vacated_car = sum(car for nm, pos, _, car in team_players if nm in out_players and pos == "RB" and car >= 6.0)
+    healthy_rb = [(nm, car) for nm, pos, _, car in team_players if nm not in out_players and pos == "RB" and car >= 2.0]
+    rb_pool = sum(car for _, car in healthy_rb)
+    if vacated_car > 0 and rb_pool > 0:
+        for nm, car in healthy_rb:
+            boost = min(0.12, 0.012 * (0.70 * vacated_car) * (car / rb_pool))
+            boosts[nm] = round(boosts.get(nm, 0.0) + boost, 4)
+
+    return boosts
+
+
+def _team_recent_games(all_games: list[dict], team_abbr: str, season: int, week: int) -> list[dict]:
+    t = _canonical_abbr(team_abbr)
+    rows = []
+    for g in all_games:
+        gs = _safe_int(g.get("season"), 0) or 0
+        gw = _safe_int(g.get("week"), 0) or 0
+        if gs > season or (gs == season and gw >= week) or gs < season - 1:
+            continue
+        if _safe_float(g.get("away_score")) is None or _safe_float(g.get("home_score")) is None:
+            continue
+        if _canonical_abbr(g.get("away_team", "")) == t or _canonical_abbr(g.get("home_team", "")) == t:
+            rows.append(g)
+    rows.sort(key=lambda r: (_safe_int(r.get("season"), 0) or 0, _safe_int(r.get("week"), 0) or 0))
+    return rows
+
+
+def score_quote_candidate(
+    quote: dict,
+    game: dict,
+    all_games: list[dict],
+    history: dict,
+    weather: dict,
+    injuries: dict,
+    prior_snapshots: list[dict],
+    weights: dict[str, float],
+) -> dict | None:
+    """Score one real live quote using the 7 calibrated feature pillars + multi-snapshot CLV."""
+    market = quote["market"]
+    entity = quote["entity"]
+    side = quote["side"]
+    line = float(quote["line"])
+    away = _canonical_abbr(game["away_team"])
+    home = _canonical_abbr(game["home_team"])
+    season = _safe_int(game.get("season"), 2026) or 2026
+    week = _safe_int(game.get("week"), 1) or 1
+
+    out_players = injuries.get("out_players", {})
+    norm_entity = normalize_player_name(entity)
+    if market.startswith("player_") and norm_entity in out_players:
+        return None  # Automatically exclude Out / Doubtful / Inactive players
+
+    # 1. Exact L5, L10, and Vs Similar Defense Tier hit rates
+    l5_hits: list[float] = []
+    l10_hits: list[float] = []
+    sim_hits: list[float] = []
+    sim_tier_label = "Mid-12"
+    player_team = ""
+    opp_team = ""
+    player_pos = ""
+
+    def_tiers = history.get("def_tiers", {})
+    ftn_usage = history.get("ftn_usage", {})
+    pfr_def = history.get("pfr_def", {})
+
+    if market in ("spreads", "totals"):
+        player_team = entity if market == "spreads" else home
+        opp_team = home if player_team == away else away
+        recent_g = _team_recent_games(all_games, player_team, season, week)
+        outcomes: list[tuple[float, dict]] = []
+        for g in recent_g[-10:]:
+            a_sc = float(g["away_score"])
+            h_sc = float(g["home_score"])
+            if market == "totals":
+                total_pts = a_sc + h_sc
+                hit = 1.0 if (total_pts > line if side == "Over" else total_pts < line) else (0.5 if total_pts == line else 0.0)
+            else:
+                is_home = _canonical_abbr(g.get("home_team", "")) == player_team
+                margin = (h_sc - a_sc) if is_home else (a_sc - h_sc)
+                adj_margin = margin + line
+                hit = 1.0 if adj_margin > 0 else (0.5 if adj_margin == 0 else 0.0)
+            outcomes.append((hit, g))
+        l10_hits = [h for h, _ in outcomes]
+        l5_hits = [h for h, _ in outcomes[-5:]]
+        tier_map = def_tiers.get("pass", {})
+        opp_tier = tier_map.get(opp_team, "Mid-12")
+        sim_tier_label = opp_tier
+        sim_hits = [
+            h
+            for h, g in outcomes
+            if tier_map.get(
+                _canonical_abbr(g["away_team"] if _canonical_abbr(g["home_team"]) == player_team else g["home_team"]),
+                "Mid-12",
+            )
+            == opp_tier
+        ]
+        # Weather & usage context
+        usage_score = 0.52
+        def_matchup_score = 0.50
+        wind_adj = float(weather.get("wind_adj_pts", 0.0))
+        if market == "totals":
+            if side == "Under":
+                weather_score = clamp(0.50 + (-wind_adj) * 0.14, 0.35, 0.85)
+            else:
+                weather_score = clamp(0.50 - (-wind_adj) * 0.14, 0.15, 0.65)
+        else:
+            weather_score = 0.50
+        context_note = f"{weather['venue']} {weather['wind_mph']:.0f}mph {weather['temp_f']}F | Opp {opp_tier} Def"
+    else:
+        stat_col = MARKET_TO_STAT.get(market, "receiving_yards")
+        p_rows = history.get("player_games", {}).get(norm_entity, [])
+        if not p_rows:
+            return None  # Require real historical player stats rather than guessing
+        recent_rows = [r for r in p_rows if r["team"] in (away, home)]
+        if not recent_rows:
+            recent_rows = p_rows
+        player_team = recent_rows[-1]["team"]
+        if player_team not in (away, home):
+            return None
+        opp_team = home if player_team == away else away
+        player_pos = recent_rows[-1]["position"]
+
+        is_rush = "rush" in market
+        tier_key = "rush" if is_rush else "pass"
+        tier_map = def_tiers.get(tier_key, {})
+        sim_tier_label = tier_map.get(opp_team, "Mid-12")
+
+        last10 = recent_rows[-10:]
+        for r in last10:
+            val = float(r.get(stat_col, 0.0))
+            hit = 1.0 if (val > line if side == "Over" else val < line) else (0.5 if val == line else 0.0)
+            l10_hits.append(hit)
+            if tier_map.get(r["opponent"], "Mid-12") == sim_tier_label:
+                sim_hits.append(hit)
+        l5_hits = l10_hits[-5:]
+
+        # Usage & FTN charting
+        snaps = history.get("player_snaps", {}).get(norm_entity, [])
+        avg_snap = (sum(snaps[-5:]) / len(snaps[-5:])) if snaps else 0.65
+        avg_tgt_sh = sum(r["target_share"] for r in last10[-5:]) / max(1, len(last10[-5:]))
+        first2_rate = ftn_usage.get("player_first2_read_rate", {}).get(norm_entity, 0.55)
+        oop_rate = ftn_usage.get("team_oop_rate", {}).get(player_team, 0.14)
+        box_rate = ftn_usage.get("team_stacked_box_rate", {}).get(opp_team, 0.22)
+        inj_boosts = compute_injury_share_boosts(history.get("player_games", {}), out_players, player_team)
+        inj_boost = inj_boosts.get(norm_entity, 0.0)
+
+        if is_rush:
+            base_usage = 0.45 + 0.20 * (avg_snap - 0.55) - 0.25 * (box_rate - 0.22) + inj_boost
+            usage_score = clamp(base_usage if side == "Over" else (1.0 - base_usage), 0.20, 0.85)
+        elif "pass" in market:
+            base_usage = 0.48 + 0.18 * (oop_rate - 0.14) + 0.15 * (avg_snap - 0.80)
+            usage_score = clamp(base_usage if side == "Over" else (1.0 - base_usage), 0.20, 0.85)
+        else:
+            base_usage = 0.46 + 0.35 * (avg_tgt_sh - 0.18) + 0.22 * (first2_rate - 0.50) + inj_boost
+            usage_score = clamp(base_usage if side == "Over" else (1.0 - base_usage), 0.20, 0.85)
+
+        # PFR Defender / Coverage Matchup + Positional EPA
+        opp_pfr = pfr_def.get(opp_team, {})
+        cmp_allowed = opp_pfr.get("cmp_pct_allowed", 64.0)
+        ypt = opp_pfr.get("yds_per_tgt", 7.2)
+        pr_allowed = opp_pfr.get("passer_rating_allowed", 90.0)
+        miss_tkl = opp_pfr.get("missed_tackle_pct", 9.5)
+        pass_epa = def_tiers.get("pass_epa_mean", {}).get(opp_team, 0.0)
+        rush_epa = def_tiers.get("rush_epa_mean", {}).get(opp_team, 0.0)
+
+        if is_rush:
+            base_def = 0.50 + 0.80 * rush_epa + 0.015 * (miss_tkl - 9.5)
+        else:
+            base_def = 0.50 + 0.80 * pass_epa + 0.008 * (cmp_allowed - 64.0) + 0.04 * (ypt - 7.2) + 0.004 * (pr_allowed - 90.0)
+        def_matchup_score = clamp(base_def if side == "Over" else (1.0 - base_def), 0.20, 0.85)
+
+        wind_adj = float(weather.get("wind_adj_pts", 0.0))
+        if "pass" in market or "rec" in market:
+            delta_w = 0.05 * wind_adj  # negative wind_adj hurts passing Over, helps Under
+            weather_score = clamp(0.50 + (delta_w if side == "Over" else -delta_w), 0.25, 0.78)
+        else:
+            delta_w = -0.03 * wind_adj  # wind helps rushing Over slightly
+            weather_score = clamp(0.50 + (delta_w if side == "Over" else -delta_w), 0.30, 0.75)
+
+        boost_tag = f" +{int(round(inj_boost * 100))}% InjShare" if inj_boost > 0.01 else ""
+        if is_rush:
+            context_note = f"Snap {int(round(avg_snap*100))}% | Box {int(round(box_rate*100))}% | MissTkl {miss_tkl:.1f}%{boost_tag}"
+        elif "pass" in market:
+            context_note = f"OffScript {int(round(oop_rate*100))}% | Def Cmp {cmp_allowed:.1f}% PR {pr_allowed:.0f}"
+        else:
+            context_note = f"1st/2nd Read {int(round(first2_rate*100))}% | TgtSh {int(round(avg_tgt_sh*100))}% | {ypt:.1f} YPT{boost_tag}"
+
+    # Empirical-Bayes shrunk hit rates (raw percentages kept intact for card display)
+    def _shrunk_rate(hits: list[float], prior_p: float) -> tuple[float, float, str]:
+        if not hits:
+            return prior_p, round(prior_p * 100.0, 1), "0/0"
+        raw = sum(hits) / len(hits)
+        wins = int(round(sum(hits)))
+        shrunk = (sum(hits) + 2.0 * prior_p) / (len(hits) + 2.0)
+        return shrunk, round(raw * 100.0, 1), f"{wins}/{len(hits)}"
+
+    mkt_imp = float(quote["avg_implied_prob"])
+    l5_score, l5_pct, l5_rec = _shrunk_rate(l5_hits, mkt_imp)
+    l10_score, l10_pct, l10_rec = _shrunk_rate(l10_hits, mkt_imp)
+    sim_score, sim_pct, sim_rec = _shrunk_rate(sim_hits, l10_score)
+
+    # Multi-snapshot line-movement & consensus-vs-best-book score
+    hist_points: list[dict] = []
+    for snap in prior_snapshots:
+        for q in snap.get("quotes", []):
+            if (
+                q.get("market") == market
+                and q.get("entity") == entity
+                and q.get("side") == side
+                and abs(float(q.get("line", -9999)) - line) < 1e-6
+            ):
+                hist_points.append(
+                    {
+                        "checkpoint": snap.get("checkpoint", "open"),
+                        "avg_american_odds": int(q["avg_american_odds"]),
+                        "avg_implied_prob": float(q["avg_implied_prob"]),
+                    }
+                )
+                break
+
+    open_imp = hist_points[0]["avg_implied_prob"] if hist_points else mkt_imp
+    open_odds = hist_points[0]["avg_american_odds"] if hist_points else int(quote["avg_american_odds"])
+    imp_move = mkt_imp - open_imp  # positive = market steamed toward this side; negative = drifted cheaper
+    best_imp = american_to_implied(quote["best_american_odds"])
+    book_edge = max(0.0, mkt_imp - best_imp)
+    # Sharp steam early confirms signal, while massive late steam that kills price reduces EV naturally
+    line_move_score = clamp(0.50 + 0.45 * imp_move + 1.2 * book_edge, 0.25, 0.85)
+
+    # Center contextual pillars around mkt_imp so longshot alt lines don't inflate toward 50%
+    def _center_on_market(raw_signal: float) -> float:
+        return clamp(mkt_imp + 0.30 * (raw_signal - 0.50), 0.01, 0.95)
+
+    feature_scores = {
+        "l5_hit": round(l5_score, 4),
+        "l10_hit": round(l10_score, 4),
+        "sim_def_hit": round(sim_score, 4),
+        "usage_ftn": round(_center_on_market(usage_score), 4),
+        "def_matchup_pfr": round(_center_on_market(def_matchup_score), 4),
+        "line_movement_clv": round(_center_on_market(line_move_score), 4),
+        "weather_adj": round(_center_on_market(weather_score), 4),
+    }
+
+    weighted_raw = sum(weights.get(k, 0.0) * v for k, v in feature_scores.items())
+    # Shrink toward consensus market implied prob to prevent extreme overconfidence
+    model_prob = clamp(0.65 * weighted_raw + 0.35 * mkt_imp, 0.01, 0.92)
+
+    avg_dec = american_to_decimal(quote["avg_american_odds"])
+    best_dec = american_to_decimal(quote["best_american_odds"])
+    ev_pct = (model_prob * avg_dec - 1.0) * 100.0
+    best_ev_pct = (model_prob * best_dec - 1.0) * 100.0
+
+    # Quarter-Kelly sizing (0.50u to 1.50u) on official Avg Odds
+    b = avg_dec - 1.0
+    full_kelly = max(0.0, (model_prob * b - (1.0 - model_prob)) / b) if b > 0 else 0.0
+    quarter_kelly_units = clamp(round((0.25 * full_kelly * 25.0) * 20.0) / 20.0, 0.50, 1.50)
+
+    if market == "spreads":
+        pick_label = f"{entity} {line:+.1f} Spread"
+    elif market == "totals":
+        pick_label = f"Game Total {side} {line:g}"
+    else:
+        pick_label = f"{entity} {side} {line:g} {MARKET_LABELS.get(market, market)}"
+
+    trend_str = (
+        f"Open {format_american(open_odds)} -> Now {format_american(quote['avg_american_odds'])}"
+        if hist_points
+        else f"Live {format_american(quote['avg_american_odds'])} ({quote['book_count']} books)"
+    )
+
+    return {
+        "pick_id": f"{market}|{entity}|{side}|{line:g}",
+        "market": market,
+        "entity": entity,
+        "team": player_team,
+        "opponent": opp_team,
+        "position": player_pos,
+        "side": side,
+        "line": line,
+        "pick_label": pick_label,
+        "units": round(quarter_kelly_units, 2),
+        "avg_american_odds": int(quote["avg_american_odds"]),
+        "best_book": quote["best_book"],
+        "best_american_odds": int(quote["best_american_odds"]),
+        "book_count": int(quote.get("book_count", len(quote.get("books", {})))),
+        "books": quote["books"],
+        "implied_prob": round(mkt_imp, 5),
+        "model_prob": round(model_prob, 5),
+        "ev_pct": round(ev_pct, 2),
+        "best_ev_pct": round(best_ev_pct, 2),
+        "l5_pct": l5_pct,
+        "l5_record": l5_rec,
+        "l10_pct": l10_pct,
+        "l10_record": l10_rec,
+        "sim_def_pct": sim_pct,
+        "sim_def_record": sim_rec,
+        "sim_def_tier": sim_tier_label,
+        "context_note": context_note,
+        "open_american_odds": int(open_odds),
+        "open_implied_prob": round(open_imp, 5),
+        "price_trend": trend_str,
+        "feature_scores": feature_scores,
+    }
+
+
+def select_top_singles(scored_candidates: list[dict], top_n: int = 5) -> list[dict]:
+    """
+    Select top N distinct (player/entity or team/market) single bets prioritized by +EV.
+    Filters out extreme longshot lottery ladders (-300 <= avg_odds <= +350, model_prob >= 0.22)
+    and prefers multi-book consensus quotes while avoiding duplicate player/market lines.
+    """
+    playable = [
+        c
+        for c in scored_candidates
+        if -300 <= int(c["avg_american_odds"]) <= 350 and float(c["model_prob"]) >= 0.22
+    ]
+    pool = playable if len(playable) >= top_n else scored_candidates
+    multi_book = [c for c in pool if int(c.get("book_count", len(c.get("books", {})))) >= 2]
+    if len(multi_book) >= top_n:
+        pool = multi_book
+
+    ordered = sorted(
+        pool,
+        key=lambda c: (1 if c["ev_pct"] > 0 else 0, c["ev_pct"], c["model_prob"] - c["implied_prob"]),
+        reverse=True,
+    )
+    selected: list[dict] = []
+    seen_player_base_mkt: set[tuple[str, str]] = set()
+    for c in ordered:
+        base_mkt = c["market"].replace("_alternate", "")
+        key = (normalize_player_name(c["entity"]), base_mkt)
+        if key in seen_player_base_mkt:
+            continue
+        seen_player_base_mkt.add(key)
+        selected.append(c)
+        if len(selected) >= top_n:
+            break
+    return selected
+
+
+# ---------------------------------------------------------------------------
+# 40,000-Draw Antithetic Student-t Copula (df=5) + 15-22% Haircut SGP Builder
+# ---------------------------------------------------------------------------
+
+def student_t5_cdf(t: np.ndarray | float) -> np.ndarray | float:
+    """Exact closed-form CDF of Student-t with df=5."""
+    x = np.asarray(t, dtype=np.float64) / math.sqrt(5.0)
+    u = 1.0 + x * x
+    return 0.5 + (np.arctan(x) + x / u + (2.0 * x) / (3.0 * u * u)) / math.pi
+
+
+def student_t5_ppf(p: float) -> float:
+    """Machine-precision inverse CDF of Student-t(df=5) via bisection."""
+    target = clamp(float(p), 1e-6, 1.0 - 1e-6)
+    lo, hi = -40.0, 40.0
+    for _ in range(55):
+        mid = 0.5 * (lo + hi)
+        if float(student_t5_cdf(mid)) < target:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def _pair_correlation(leg_a: dict, leg_b: dict) -> float:
+    """Domain-calibrated NFL same-game correlation between two legs."""
+    ma = leg_a["market"].replace("_alternate", "")
+    mb = leg_b["market"].replace("_alternate", "")
+    ta, tb = leg_a.get("team", ""), leg_b.get("team", "")
+    same_team = bool(ta and tb and ta == tb)
+    sa = 1.0 if leg_a["side"] in ("Over", "Home", "Away") else -1.0
+    sb = 1.0 if leg_b["side"] in ("Over", "Home", "Away") else -1.0
+
+    # Flip sign for spread underdog vs favorite proxy
+    if ma == "spreads":
+        sa = 1.0 if float(leg_a["line"]) < 0 else -0.8
+    if mb == "spreads":
+        sb = 1.0 if float(leg_b["line"]) < 0 else -0.8
+
+    base = 0.05
+    pair = tuple(sorted((ma, mb)))
+    if pair in (("player_pass_yds", "player_reception_yds"), ("player_pass_yds", "player_receptions")):
+        base = 0.52 if same_team else 0.14
+    elif pair in (("player_reception_yds", "player_receptions"),):
+        base = 0.72 if leg_a["entity"] == leg_b["entity"] else (0.12 if same_team else 0.08)
+    elif "totals" in pair and ("player_pass_yds" in pair or "player_reception_yds" in pair or "player_receptions" in pair):
+        base = 0.38
+    elif "totals" in pair and "player_rush_yds" in pair:
+        base = 0.16
+    elif pair == ("player_pass_yds", "player_rush_yds"):
+        base = -0.18 if same_team else -0.05
+    elif pair == ("player_rush_yds", "spreads"):
+        base = 0.34 if same_team else -0.22
+    elif pair == ("player_pass_yds", "spreads"):
+        base = -0.12 if same_team else 0.18
+    elif pair == ("player_pass_yds", "player_pass_yds"):
+        base = 0.24
+    elif pair == ("player_reception_yds", "player_reception_yds"):
+        base = -0.12 if same_team else 0.14
+    elif pair == ("spreads", "totals"):
+        base = 0.12
+
+    return clamp(base * sa * sb, -0.75, 0.75)
+
+
+def build_correlation_matrix(legs: list[dict]) -> np.ndarray:
+    k = len(legs)
+    mat = np.eye(k, dtype=np.float64)
+    for i in range(k):
+        for j in range(i + 1, k):
+            rho = _pair_correlation(legs[i], legs[j])
+            mat[i, j] = rho
+            mat[j, i] = rho
+    # Ensure strict positive semi-definite
+    vals, vecs = np.linalg.eigh(mat)
+    vals = np.maximum(vals, 1e-4)
+    psd = vecs @ np.diag(vals) @ vecs.T
+    d = np.sqrt(np.diag(psd))
+    corr = psd / np.outer(d, d)
+    np.fill_diagonal(corr, 1.0)
+    return corr
+
+
+def student_t_copula_joint_prob(
+    probs: list[float],
+    corr_matrix: np.ndarray,
+    df: int = 5,
+    n_draws: int = 40000,
+    seed: int = 42,
+) -> float:
+    """
+    Estimate joint hit probability via n_draws antithetic Student-t Copula draws (df=5).
+    Uses n_draws//2 normal vectors paired with their exact negated antithetic draws.
+    """
+    k = len(probs)
+    if k == 0:
+        return 0.0
+    if k == 1:
+        return float(probs[0])
+
+    half = max(1, n_draws // 2)
+    rng = np.random.default_rng(seed)
+    chol = np.linalg.cholesky(corr_matrix)
+    z_half = rng.standard_normal(size=(half, k)) @ chol.T
+    z_all = np.vstack([z_half, -z_half])
+
+    chi2_half = rng.chisquare(df=df, size=(half, 1))
+    scale_half = np.sqrt(float(df) / chi2_half)
+    scale_all = np.vstack([scale_half, scale_half])
+    t_draws = z_all * scale_all
+
+    thresholds = np.array([student_t5_ppf(p) for p in probs], dtype=np.float64)
+    hits = np.all(t_draws <= thresholds[None, :], axis=1)
+    return float(np.mean(hits))
+
+
+def build_optimal_sgp_parlay(singles: list[dict], stake_units: float = 0.25) -> dict | None:
+    """
+    Evaluate all 2-to-5 leg subsets of the Top 5 singles using 40,000 antithetic
+    Student-t(df=5) Copula draws and apply an explicit 15%-22% sportsbook
+    correlation deflation haircut to price Est. Avg Book SGP.
+    """
+    if len(singles) < 2:
+        return None
+
+    best_parlay: dict | None = None
+    best_score = -1e9
+    k_total = min(5, len(singles))
+
+    for r in range(2, k_total + 1):
+        for idxs in itertools.combinations(range(k_total), r):
+            legs = [singles[i] for i in idxs]
+            corr = build_correlation_matrix(legs)
+            model_probs = [float(l["model_prob"]) for l in legs]
+            mkt_probs = [float(l["implied_prob"]) for l in legs]
+
+            joint_model = student_t_copula_joint_prob(model_probs, corr, df=5, n_draws=40000, seed=42 + r * 100 + sum(idxs))
+            joint_mkt = student_t_copula_joint_prob(mkt_probs, corr, df=5, n_draws=40000, seed=1042 + r * 100 + sum(idxs))
+            if joint_model < 0.08:
+                continue
+
+            pair_rhos = [abs(corr[i, j]) for i in range(r) for j in range(i + 1, r)]
+            mean_abs_rho = sum(pair_rhos) / max(1, len(pair_rhos))
+            haircut = clamp(0.15 + 0.02 * (r - 2) + (0.015 if mean_abs_rho >= 0.25 else 0.0), 0.15, 0.22)
+
+            est_book_dec = max(1.10, (1.0 / max(1e-6, joint_mkt)) * (1.0 - haircut))
+            est_book_odds = decimal_to_american(est_book_dec)
+            est_ev_pct = (joint_model * est_book_dec - 1.0) * 100.0
+            score = est_ev_pct + (0.5 if r in (2, 3) else 0.0)
+
+            if score > best_score:
+                best_score = score
+                best_parlay = {
+                    "label": f"{r}-Leg Est. Avg Book SGP",
+                    "leg_count": r,
+                    "legs": [
+                        {
+                            "pick_id": l["pick_id"],
+                            "pick_label": l["pick_label"],
+                            "market": l["market"],
+                            "entity": l["entity"],
+                            "side": l["side"],
+                            "line": l["line"],
+                            "avg_american_odds": l["avg_american_odds"],
+                        }
+                        for l in legs
+                    ],
+                    "units": round(stake_units, 2),
+                    "copula_df": 5,
+                    "copula_draws": 40000,
+                    "copula_model_prob": round(joint_model, 5),
+                    "copula_market_prob": round(joint_mkt, 5),
+                    "haircut_pct": round(haircut * 100.0, 1),
+                    "est_book_decimal": round(est_book_dec, 3),
+                    "est_book_american_odds": int(est_book_odds),
+                    "est_ev_pct": round(est_ev_pct, 2),
+                    "pricing_label": "Est. Avg Book SGP",
+                }
+    return best_parlay
+
+
+# ---------------------------------------------------------------------------
+# Zero-Hallucination 7-Beat Narration Generator & Verifier
+# ---------------------------------------------------------------------------
+
+def build_primetime_fallback_segments(payload: dict) -> list[str]:
+    matchup_spoken = payload["matchup_spoken"]
+    wx = payload["weather"]
+    singles = payload["singles"]
+    parlay = payload.get("parlay")
+
+    if wx["is_indoor"]:
+        wx_phrase = f"indoors at {wx['venue']} with zero wind drag"
+    else:
+        wx_phrase = f"at {wx['venue']} with {wx['wind_mph']:.0f} mile-per-hour wind and {wx['temp_f']} degrees"
+
+    out_list = payload.get("out_players_summary", [])
+    inj_phrase = f" with {out_list[0]} ruled out" if out_list else ""
+    beat1 = (
+        f"Week {payload['week']} {payload['spotlight_reason']}: {matchup_spoken} kicks off {wx_phrase}{inj_phrase}. "
+        f"Here are our five locked model singles plus one Copula parlay."
+    )
+
+    beats = [beat1]
+    for idx, s in enumerate(singles[:5], start=1):
+        odds_spoken = format_american(s["avg_american_odds"]).replace("+", "plus ")
+        beats.append(
+            f"Pick {idx}: {s['pick_label']} at {odds_spoken} average odds for {s['units']:.2f} units, "
+            f"hitting {s['l5_pct']:.0f} percent in L5 and {s['sim_def_pct']:.0f} percent versus similar defenses, "
+            f"giving {s['ev_pct']:+.1f} percent expected value."
+        )
+    while len(beats) < 6:
+        beats.append("Model edge tracked across FanDuel, DraftKings, BetMGM, and Caesars.")
+
+    if parlay:
+        p_odds = format_american(parlay["est_book_american_odds"]).replace("+", "plus ")
+        beats.append(
+            f"And our {parlay['units']:.2f}-unit {parlay['leg_count']}-leg estimated SGP at {p_odds} "
+            f"uses a {parlay['haircut_pct']:.0f} percent correlation haircut. {CHANNEL_CTA_BEAT}"
+        )
+    else:
+        beats.append(CHANNEL_CTA_BEAT)
+    return beats
+
+
+def build_primetime_allowed_numbers(payload: dict) -> set[float]:
+    allowed = {
+        0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 10.0, 12.0, 15.0,
+        40000.0, 100.0,
+    }
+    if payload.get("week") is not None:
+        allowed.add(float(payload["week"]))
+    wx = payload.get("weather", {})
+    for k in ("wind_mph", "temp_f"):
+        if wx.get(k) is not None:
+            allowed.add(abs(float(wx[k])))
+            allowed.add(round(abs(float(wx[k])), 1))
+    if wx.get("wind_adj_pts") is not None:
+        allowed.add(abs(float(wx["wind_adj_pts"])))
+
+    for team_k in ("away_team", "home_team"):
+        nick = team_nickname(str(payload.get(team_k, "")))
+        for tok in re.findall(r"\d+(?:\.\d+)?", nick):
+            allowed.add(float(tok))
+
+    for s in payload.get("singles", []):
+        for k in (
+            "line", "units", "l5_pct", "l10_pct", "sim_def_pct", "ev_pct",
+            "best_ev_pct", "avg_american_odds", "best_american_odds", "open_american_odds",
+        ):
+            if s.get(k) is not None:
+                val = abs(float(s[k]))
+                allowed.add(val)
+                allowed.add(round(val, 1))
+                allowed.add(round(val, 0))
+        for prob_k in ("implied_prob", "model_prob", "open_implied_prob"):
+            if s.get(prob_k) is not None:
+                pct = abs(float(s[prob_k]) * 100.0)
+                allowed.add(round(pct, 1))
+                allowed.add(round(pct, 0))
+        for tok in re.findall(r"\d+(?:\.\d+)?", str(s.get("context_note", ""))):
+            allowed.add(float(tok))
+
+    parlay = payload.get("parlay")
+    if parlay:
+        for k in ("leg_count", "units", "haircut_pct", "est_book_american_odds", "est_ev_pct", "copula_draws", "copula_df"):
+            if parlay.get(k) is not None:
+                val = abs(float(parlay[k]))
+                allowed.add(val)
+                allowed.add(round(val, 1))
+                allowed.add(round(val, 0))
+        if parlay.get("copula_model_prob") is not None:
+            pct = float(parlay["copula_model_prob"]) * 100.0
+            allowed.add(round(pct, 1))
+            allowed.add(round(pct, 0))
+    return allowed
+
+
+def verify_primetime_narration_segments(segments: object, payload: dict) -> tuple[bool, str]:
+    if not isinstance(segments, list) or len(segments) != 7:
+        return False, "segment count != 7"
+    if not all(isinstance(s, str) and s.strip() for s in segments):
+        return False, "empty or non-string segment"
+
+    joined = " ".join(s.strip() for s in segments)
+    wc = len(joined.split())
+    if wc < 60 or wc > 240:
+        return False, f"word count out of range ({wc})"
+
+    unwrapped = re.sub(r"(?<=\d),(?=\d{3}\b)", "", joined)
+    allowed = build_primetime_allowed_numbers(payload)
+    for tok in re.findall(r"\d+(?:\.\d+)?", unwrapped):
+        num = float(tok)
+        if not any(abs(num - a) <= 1e-6 for a in allowed):
+            return False, f"unverified number '{tok}'"
+
+    lower_joined = joined.lower()
+    for tk in ("away_team", "home_team"):
+        nick = team_nickname(str(payload.get(tk, ""))).lower()
+        if nick and nick not in lower_joined:
+            return False, f"missing team nickname '{nick}'"
+
+    for idx, s in enumerate(payload.get("singles", [])[:5], start=1):
+        ent = str(s.get("entity", "")).strip()
+        if s.get("market") in ("spreads", "totals"):
+            continue
+        last_name = ent.split()[-1].lower() if ent else ""
+        if last_name and last_name not in lower_joined:
+            return False, f"missing pick #{idx} entity '{ent}'"
+
+    return True, "ok"
+
+
+def maybe_gemini_primetime_script(payload: dict, fallback_segments: list[str]) -> tuple[list[str], str]:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key or len(payload.get("singles", [])) < 5:
+        return fallback_segments, "fallback"
+
+    fact_bundle = {
+        "week": payload["week"],
+        "matchup_spoken": payload["matchup_spoken"],
+        "spotlight_reason": payload["spotlight_reason"],
+        "weather": payload["weather"],
+        "out_players_summary": payload.get("out_players_summary", []),
+        "singles": [
+            {
+                "pick_label": s["pick_label"],
+                "units": s["units"],
+                "avg_american_odds": s["avg_american_odds"],
+                "best_book": s["best_book"],
+                "best_american_odds": s["best_american_odds"],
+                "l5_pct": round(s["l5_pct"], 0),
+                "l10_pct": round(s["l10_pct"], 0),
+                "sim_def_pct": round(s["sim_def_pct"], 0),
+                "ev_pct": s["ev_pct"],
+            }
+            for s in payload["singles"][:5]
+        ],
+        "parlay": payload.get("parlay"),
+    }
+    prompt = (
+        "You are a sharp NFL quantitative betting analyst writing a 7-beat YouTube Short voiceover "
+        "(115-155 words total, 7 crisp spoken sentences mapped 1-to-1 to 7 visual cards). "
+        'Return strict JSON: {"narration_segments": [b1, b2, b3, b4, b5, b6, b7]}.\n'
+        "Rules:\n"
+        "- Beat 1: Spotlight matchup hook, stadium weather, and key injury note (use full team nicknames).\n"
+        "- Beats 2-6: Cover Single #1 through Single #5 in exact order (player/team, line, odds, unit stake, L5 or sim-def hit rate, +EV%).\n"
+        "- Beat 7: Summarize the correlation-adjusted Student-t Copula SGP and direct viewers to the 6-tab Excel model on the Dominic The Analyst channel page.\n"
+        "- CRITICAL: Use ONLY numbers present in the verified JSON below (plus integers 1-7). Never invent stats.\n"
+        f"Verified Facts JSON: {json.dumps(fact_bundle)}"
+    )
+    body = json.dumps(
+        {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.65},
+        }
+    ).encode("utf-8")
+
+    def _call(model_name: str) -> list[str] | None:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "User-Agent": USER_AGENT}, method="POST")
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            rj = json.loads(resp.read().decode("utf-8"))
+        parsed = json.loads(rj["candidates"][0]["content"]["parts"][0]["text"].strip())
+        segs = parsed.get("narration_segments")
+        ok, reason = verify_primetime_narration_segments(segs, payload)
+        if ok:
+            return [x.strip() for x in segs]
+        print(f"[Warn] {model_name} primetime script rejected ({reason}).")
+        return None
+
+    for attempt in range(2):
+        try:
+            segs = _call("gemini-3.8-flash")
+            if segs:
+                return segs, "gemini-3.8-flash"
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code in (429, 503) and attempt == 0:
+                time.sleep(3)
+                continue
+            break
+        except Exception:
+            break
+
+    try:
+        segs = _call("gemini-2.5-flash")
+        if segs:
+            return segs, "gemini-2.5-flash"
+    except Exception:
+        pass
+    return fallback_segments, "fallback"
+
+
+# ---------------------------------------------------------------------------
+# Snapshot Storage, Immutable Pre-Kickoff Ledger & CLI Orchestrator
+# ---------------------------------------------------------------------------
+
+def _demo_quotes_for_game(game: dict) -> list[dict]:
+    away = _canonical_abbr(game["away_team"])
+    home = _canonical_abbr(game["home_team"])
+    return [
+        {
+            "market": "totals",
+            "entity": f"{away}@{home}",
+            "side": "Under",
+            "line": 39.5,
+            "books": {"FanDuel": -108, "DraftKings": -110, "BetMGM": -110, "Caesars": -105},
+            "book_count": 4,
+            "avg_implied_prob": 0.520,
+            "avg_american_odds": -108,
+            "best_book": "Caesars",
+            "best_american_odds": -105,
+        },
+        {
+            "market": "spreads",
+            "entity": away,
+            "side": "Away",
+            "line": 4.5,
+            "books": {"FanDuel": -110, "DraftKings": -108, "BetMGM": -110, "Caesars": -112},
+            "book_count": 4,
+            "avg_implied_prob": 0.524,
+            "avg_american_odds": -110,
+            "best_book": "DraftKings",
+            "best_american_odds": -108,
+        },
+    ]
+
+
+def append_immutable_ledger_entry(data_dir: Path, entry: dict) -> bool:
+    ledger_path = data_dir / "picks_ledger.json"
+    if ledger_path.exists():
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    else:
+        ledger = {"schema_version": "1.0", "entries": []}
+
+    existing_ids = {e.get("game_id") for e in ledger.get("entries", [])}
+    if entry["game_id"] in existing_ids:
+        return False  # Immutable once locked!
+
+    ledger["entries"].append(entry)
+    ledger_path.write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+    return True
+
+
+def run_engine(
+    mode: str = "auto",
+    game_id_filter: str | None = None,
+    offline_demo: bool = False,
+    now_utc: datetime | None = None,
+) -> int:
+    repo_root = Path(__file__).resolve().parent.parent
+    data_dir = repo_root / "data"
+    snaps_dir = data_dir / "line_snapshots"
+    reports_dir = repo_root / "reports"
+    snaps_dir.mkdir(parents=True, exist_ok=True)
+    reports_dir.mkdir(parents=True, exist_ok=True)
+
+    now = now_utc or datetime.now(timezone.utc)
+    calibration = json.loads((data_dir / "live_calibration.json").read_text(encoding="utf-8"))
+    weights = calibration["weights"]
+
+    all_games = fetch_games_csv(offline_demo=offline_demo)
+    spotlights = detect_spotlight_games(all_games)
+
+    # Identify active games in a rolling checkpoint window (or matching --game-id)
+    targets: list[tuple[dict, str]] = []
+    for g in spotlights:
+        gid = g["game_id"]
+        if game_id_filter and gid != game_id_filter:
+            continue
+        kickoff = datetime.fromisoformat(g["kickoff_utc"])
+        if mode == "auto":
+            ckpt = determine_checkpoint(kickoff, now)
+            if not ckpt:
+                continue
+            snap_file = snaps_dir / f"{gid}.json"
+            if snap_file.exists():
+                existing = json.loads(snap_file.read_text(encoding="utf-8"))
+                done_ckpts = {s.get("checkpoint") for s in existing.get("snapshots", [])}
+                if ckpt in done_ckpts:
+                    continue
+            targets.append((g, ckpt))
+        else:
+            ckpt = mode.replace("force_", "")
+            if gid == game_id_filter or (kickoff >= now - timedelta(hours=3) and kickoff <= now + timedelta(days=5)):
+                targets.append((g, ckpt))
+                if not game_id_filter:
+                    break
+
+    if not targets:
+        print("[Info] No Spotlight NFL game currently in an uncaptured open/mid/lock window ($0 Odds API credits spent).")
+        payload_path = reports_dir / "primetime_short_payload.json"
+        if payload_path.exists():
+            # Mark skip_short_upload so scheduled workflow doesn't re-upload an old lock Short
+            try:
+                old = json.loads(payload_path.read_text(encoding="utf-8"))
+                old["skip_short_upload"] = True
+                old["skip_reason"] = "No Spotlight game entered lock window in this run."
+                payload_path.write_text(json.dumps(old, indent=2) + "\n", encoding="utf-8")
+            except Exception:
+                pass
+        return 0
+
+    odds_api_key = os.environ.get("ODDS_API_KEY", "").strip()
+    if not odds_api_key and not offline_demo:
+        print("[Warn] ODDS_API_KEY not set; cannot query live sportsbook quotes.")
+        return 0
+
+    locked_payload_written = False
+    for g, ckpt in targets:
+        gid = g["game_id"]
+        away = _canonical_abbr(g["away_team"])
+        home = _canonical_abbr(g["home_team"])
+        season = _safe_int(g.get("season"), 2026) or 2026
+        week = _safe_int(g.get("week"), 1) or 1
+        kickoff = datetime.fromisoformat(g["kickoff_utc"])
+
+        snap_file = snaps_dir / f"{gid}.json"
+        snap_doc = (
+            json.loads(snap_file.read_text(encoding="utf-8"))
+            if snap_file.exists()
+            else {
+                "game_id": gid,
+                "season": season,
+                "week": week,
+                "away_team": away,
+                "home_team": home,
+                "kickoff_utc": g["kickoff_utc"],
+                "spotlight_reason": g["spotlight_reason"],
+                "snapshots": [],
+            }
+        )
+
+        budget = load_budget_state(data_dir)
+        remaining = int(budget.get("requests_remaining", 500))
+        markets = select_markets_for_checkpoint(ckpt, remaining)
+        if not markets and not offline_demo:
+            print(f"[Throttle] {gid} ({ckpt}): remaining={remaining} < {MIN_RESERVE_LOCK_ONLY}; reserved for lock.")
+            continue
+
+        if offline_demo:
+            quotes = _demo_quotes_for_game(g)
+            event_id = "demo_event"
+        else:
+            event_id = snap_doc.get("odds_event_id") or find_odds_event_id(odds_api_key, away, home, kickoff)
+            if not event_id:
+                print(f"[Warn] {gid}: not found on active Odds API NFL events list yet.")
+                continue
+            snap_doc["odds_event_id"] = event_id
+            raw_odds, new_rem = fetch_event_odds_live(odds_api_key, event_id, markets, data_dir)
+            if not raw_odds:
+                print(f"[Warn] {gid}: Odds API returned no quotes.")
+                continue
+            quotes = normalize_odds_quotes(raw_odds, away, home)
+            if new_rem is not None:
+                print(f"[OddsAPI] {gid} ({ckpt}): {len(quotes)} real quotes | x-requests-remaining={new_rem}")
+
+        injuries = fetch_injuries_and_news(season, week, away, home, offline_demo=offline_demo)
+        weather = fetch_kickoff_weather(home, kickoff, offline_demo=offline_demo)
+        history = load_player_history(season, week, {away, home}, offline_demo=offline_demo)
+
+        scored: list[dict] = []
+        for q in quotes:
+            cand = score_quote_candidate(
+                q, g, all_games, history, weather, injuries, snap_doc["snapshots"], weights
+            )
+            if cand is not None:
+                scored.append(cand)
+
+        top_singles = select_top_singles(scored, top_n=5)
+        parlay = build_optimal_sgp_parlay(top_singles, stake_units=calibration["kelly_sizing"]["parlay_units"])
+
+        snap_record = {
+            "checkpoint": ckpt,
+            "captured_at_utc": now.isoformat(),
+            "markets_queried": markets,
+            "quote_count": len(quotes),
+            "quotes": quotes,
+            "weather": weather,
+            "out_players": sorted(v["name"] for v in injuries["out_players"].values()),
+            "news_headlines": injuries["news_headlines"],
+            "top_candidates": top_singles,
+        }
+        snap_doc["snapshots"].append(snap_record)
+        snap_file.write_text(json.dumps(snap_doc, indent=2) + "\n", encoding="utf-8")
+        print(f"[OK] Saved {ckpt} snapshot for {gid} ({len(quotes)} quotes, {len(scored)} scored candidates).")
+
+        if ckpt == "lock":
+            out_names = [f"{v['name']} ({v['team']} {v['position']})" for v in injuries["out_players"].values()]
+            ledger_entry = {
+                "game_id": gid,
+                "season": season,
+                "week": week,
+                "away_team": away,
+                "home_team": home,
+                "matchup": f"{away} @ {home}",
+                "matchup_nicknames": f"{team_nickname(away)} @ {team_nickname(home)}",
+                "spotlight_reason": g["spotlight_reason"],
+                "kickoff_utc": g["kickoff_utc"],
+                "locked_at_utc": now.isoformat(),
+                "weather": weather,
+                "out_players": out_names,
+                "singles": top_singles,
+                "parlay": parlay,
+                "graded": False,
+                "graded_at_utc": None,
+                "results": None,
+            }
+            appended = append_immutable_ledger_entry(data_dir, ledger_entry)
+            print(f"[Ledger] {gid}: {'appended immutable lock entry' if appended else 'already locked (preserved immutable entry)'}.")
+
+            short_payload = {
+                "generated_at": now.strftime("%Y-%m-%d %H:%M UTC"),
+                "game_id": gid,
+                "season": season,
+                "week": week,
+                "away_team": away,
+                "home_team": home,
+                "matchup": f"{away} @ {home}",
+                "matchup_nicknames": f"{team_nickname(away)} @ {team_nickname(home)}",
+                "matchup_spoken": f"{team_nickname(away)} at {team_nickname(home)}",
+                "spotlight_reason": g["spotlight_reason"],
+                "skip_short_upload": False if len(top_singles) >= 5 else True,
+                "skip_reason": "" if len(top_singles) >= 5 else f"Only {len(top_singles)} qualified single legs at lock.",
+                "weather": weather,
+                "out_players_summary": out_names[:4],
+                "news_headlines": injuries["news_headlines"][:2],
+                "singles": top_singles,
+                "parlay": parlay,
+                "cta_url": "apify.com/dominic_the_analyst/nfl-odds-prop-sgp-calculator",
+            }
+            fallback_segs = build_primetime_fallback_segments(short_payload)
+            segs, script_src = maybe_gemini_primetime_script(short_payload, fallback_segs)
+            short_payload["script_source"] = script_src
+            short_payload["narration_segments"] = segs
+            short_payload["narration"] = " ".join(segs)
+            (reports_dir / "primetime_short_payload.json").write_text(
+                json.dumps(short_payload, indent=2) + "\n", encoding="utf-8"
+            )
+            locked_payload_written = True
+            print(f"[OK] Wrote reports/primetime_short_payload.json (script_source={script_src}).")
+
+    if not locked_payload_written:
+        payload_path = reports_dir / "primetime_short_payload.json"
+        if payload_path.exists():
+            try:
+                old = json.loads(payload_path.read_text(encoding="utf-8"))
+                old["skip_short_upload"] = True
+                old["skip_reason"] = "Non-lock checkpoint capture; Short renders only at lock."
+                payload_path.write_text(json.dumps(old, indent=2) + "\n", encoding="utf-8")
+            except Exception:
+                pass
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=["auto", "force_open", "force_mid", "force_lock"], default="auto")
+    parser.add_argument("--game-id", default="", help="Optional specific nflverse game_id to target")
+    parser.add_argument("--offline-demo", action="store_true")
+    args = parser.parse_args()
+    return run_engine(mode=args.mode, game_id_filter=args.game_id.strip() or None, offline_demo=args.offline_demo)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

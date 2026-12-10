@@ -2,12 +2,8 @@ name: Weekly NFL Weather, 3-Book EV & YouTube Shorts Radar
 
 on:
   schedule:
-    # Tuesday 14:00 UTC (Opening NFL lines & early stadium weather)
-    - cron: "0 14 * * 2"
-    # Thursday 21:00 UTC (Thursday Night Football pre-kickoff lock)
-    - cron: "0 21 * * 4"
-    # Sunday 14:30 UTC (Sunday 1pm ET slate hourly NOAA wind lock)
-    - cron: "30 14 * * 0"
+    # Wednesday 20:00 UTC (Slate-wide NFL Stadium Weather & Totals Radar, once/week)
+    - cron: "0 20 * * 3"
   workflow_dispatch:
 
 permissions:
@@ -27,11 +23,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Pillow & ffmpeg for Short rendering
+      - name: Install dependencies & ffmpeg for Short rendering
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends ffmpeg fonts-dejavu-core
-          pip install --quiet Pillow
+          pip install --quiet -r requirements.txt
 
       - name: Generate live nflverse + NOAA Stadium Weather Radar
         env:

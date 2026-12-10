@@ -1,0 +1,35 @@
+{
+  "generated_at": "2026-12-10 16:19 UTC",
+  "skip_short_upload": true,
+  "skip_reason": "No completed graded games in picks_ledger.json yet.",
+  "summary": {
+    "graded_games": 0,
+    "singles_record": "0-0-0",
+    "singles_voids": 0,
+    "singles_pnl": 0.0,
+    "sgp_record": "0-0-0",
+    "sgp_pnl": 0.0,
+    "total_pnl": 0.0,
+    "total_risked": 0.0,
+    "roi_pct": 0.0,
+    "brier_score": 0.0,
+    "weekly_rows": [],
+    "latest_week": null
+  },
+  "weights": {
+    "l5_hit": 0.22,
+    "l10_hit": 0.18,
+    "sim_def_hit": 0.18,
+    "usage_ftn": 0.16,
+    "def_matchup_pfr": 0.12,
+    "line_movement_clv": 0.08,
+    "weather_adj": 0.06
+  },
+  "narration_segments": [
+    "Tuesday model unit audit: Week 0 spotlight singles finished 0-0-0 for +0.00 units at +0.0 percent return.",
+    "Across 0 graded primetime games, singles stand at 0-0-0 for +0.00 units while Copula SGPs sit at +0.00 units.",
+    "Cumulative season P and L sits at +0.00 units with a 0.000 Brier score, with l5_hit leading calibration at 22.0 percent weight.",
+    "Want live FanDuel, DraftKings, and sharp Pinnacle edges in a six-tab Excel model? Tap the tool link on my Dominic The Analyst channel page."
+  ],
+  "narration": "Tuesday model unit audit: Week 0 spotlight singles finished 0-0-0 for +0.00 units at +0.0 percent return. Across 0 graded primetime games, singles stand at 0-0-0 for +0.00 units while Copula SGPs sit at +0.00 units. Cumulative season P and L sits at +0.00 units with a 0.000 Brier score, with l5_hit leading calibration at 22.0 percent weight. Want live FanDuel, DraftKings, and sharp Pinnacle edges in a six-tab Excel model? Tap the tool link on my Dominic The Analyst channel page."
+}

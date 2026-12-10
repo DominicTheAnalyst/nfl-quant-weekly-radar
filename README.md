@@ -42,3 +42,15 @@ Fitted out-of-sample across 1,184 historical `nflverse` games (2021-2025 Weeks 4
 - [NFL Player Prop Target-Share & Bayesian Shrinkage Sheet](https://apify.com/dominic_the_analyst/nfl-odds-prop-sgp-calculator/examples/nfl-injury-target-share-prop-calculator)
 - [NFL Kelly Criterion & Mean-CVaR Bankroll Excel Sheet](https://apify.com/dominic_the_analyst/nfl-odds-prop-sgp-calculator/examples/nfl-kelly-cvar-bankroll-bet-sizing-sheet)
 - [MCP AI Agent NFL Odds, Weather & Prop EV Tool](https://apify.com/dominic_the_analyst/nfl-odds-prop-sgp-calculator/examples/mcp-ai-agent-nfl-betting-odds-tool)
+
+<!-- SEASON_LEDGER_START -->
+## Season Paper-Tracked Unit Ledger (Live Tuesday Audit)
+
+*Paper-tracked model units for educational analytics — graded at official multi-book `Avg Odds`.*
+
+| Graded Games | Singles Record | Singles Units | Copula SGP | Total Net Units | ROI | Brier |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0-0-0 | `+0.00u` | `+0.00u` | **`+0.00u`** | `+0.0%` | `0.0000` |
+
+Full weekly breakdown & calibration weights: [reports/season_unit_ledger.md](reports/season_unit_ledger.md)
+<!-- SEASON_LEDGER_END -->
