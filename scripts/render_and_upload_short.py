@@ -257,7 +257,11 @@ def maybe_upload_youtube(mp4_path: Path, payload: dict) -> None:
             "tags": ["NFL betting", "NFL props", "Same Game Parlay", "sports betting model", "Shorts"],
             "categoryId": "17",
         },
-        "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
+        "status": {
+            "privacyStatus": "public",
+            "selfDeclaredMadeForKids": False,
+            "containsSyntheticMedia": True,
+        },
     }
     init_req = urllib.request.Request(
         "https://www.googleapis.com/upload/youtube/v3/videos"
