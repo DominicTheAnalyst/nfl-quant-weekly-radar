@@ -6,8 +6,8 @@ Runs on public GitHub Actions (DominicTheAnalyst/nfl-quant-weekly-radar):
 2. Queries keyless US National Weather Service (api.weather.gov) stadium forecasts
 3. Applies v2.1 calibrated outdoor wind slope (-0.3197 pts per mph > 12 mph;
    62.65% historical outdoor wind >=15 mph Under hit rate, 2021-2025)
-4. Optionally summarizes top matchups via unbilled free-tier Google AI Studio
-   (GEMINI_API_KEY under dominictheanalyst@gmail.com; deterministic fallback if unset)
+4. Generates fact-locked, zero-hallucination 4-beat Short narration via free-tier
+   Google AI Studio (GEMINI_API_KEY; deterministic fallback if unset or audited out)
 5. Writes SEO-indexed README.md, reports/latest_nfl_weather_ev_radar.md,
    reports/social_digest.md, and reports/short_payload.json (for YouTube Shorts).
 """
@@ -19,6 +19,8 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import time
 import urllib.error
 import urllib.request
 
@@ -70,48 +72,6 @@ NFL_TEAM_NAMES = {
     "WSH": "Commanders",
 }
 
-
-def team_nickname(abbr: str) -> str:
-    return NFL_TEAM_NAMES.get(abbr.strip().upper(), abbr.strip().upper())
-
-
-def _describe_top_game(rank_label: str, g: dict) -> str:
-    matchup = g["matchup_spoken"]
-    venue = g["venue"]
-    wind_mph = g["wind_mph"]
-    temp_f = g["temp_f"]
-    adj = g["wind_adj_pts"]
-    if g.get("is_indoor"):
-        return f"{rank_label}, {matchup} indoors at {venue} with a neutral weather baseline."
-    if adj < 0:
-        return (
-            f"{rank_label}, {matchup} at {venue}, projecting {wind_mph:.0f} mile-per-hour wind "
-            f"and {temp_f} degrees, shaving {abs(adj):.1f} points off the projected total."
-        )
-    if temp_f <= 38:
-        return (
-            f"{rank_label}, {matchup} at {venue} under a cold kickoff watch at {temp_f} degrees "
-            f"with {wind_mph:.0f} mile-per-hour wind."
-        )
-    return (
-        f"{rank_label}, {matchup} at {venue} with {wind_mph:.0f} mile-per-hour wind "
-        f"at {temp_f} degrees."
-    )
-
-
-def build_narration(top_games: list[dict]) -> str:
-    parts = []
-    if len(top_games) >= 1:
-        parts.append(_describe_top_game("Top weather alert", top_games[0]))
-    if len(top_games) >= 2:
-        parts.append(_describe_top_game("Second on the radar", top_games[1]))
-    if len(top_games) >= 3:
-        parts.append(_describe_top_game("Third", top_games[2]))
-    parts.append(
-        "Run the full six-tab FanDuel, DraftKings, and Pinnacle Excel engine from the link on my Dominic The Analyst channel page."
-    )
-    return " ".join(parts)
-
 # Outdoor NFL Stadium coordinates (domes/closed roofs omitted from wind total penalty)
 OUTDOOR_STADIUMS = {
     "BUF": ("Highmark Stadium", 42.7738, -78.7870),
@@ -137,6 +97,36 @@ OUTDOOR_STADIUMS = {
     "WAS": ("Northwest Stadium", 38.9076, -76.8645),
 }
 
+VERIFIED_BASE_NUMBERS = {0.0, 6.0, 12.0, 15.0, 62.65, 62.7, 63.0, 1184.0}
+CHANNEL_CTA_BEAT = (
+    "Want live FanDuel, DraftKings, and sharp Pinnacle edges in a six-tab Excel sheet? "
+    "Tap the tool link on my Dominic The Analyst channel page."
+)
+
+
+def team_nickname(abbr: str) -> str:
+    return NFL_TEAM_NAMES.get(abbr.strip().upper(), abbr.strip().upper())
+
+
+def _safe_int(val: object) -> int | None:
+    s = str(val or "").strip()
+    if not s or s.upper() == "NA":
+        return None
+    try:
+        return int(float(s))
+    except ValueError:
+        return None
+
+
+def _safe_float(val: object) -> float | None:
+    s = str(val or "").strip()
+    if not s or s.upper() == "NA":
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
 
 def http_get_text(url: str, ua: str = USER_AGENT, timeout: int = 20) -> str:
     req = urllib.request.Request(url, headers={"User-Agent": ua, "Accept": "*/*"})
@@ -144,26 +134,81 @@ def http_get_text(url: str, ua: str = USER_AGENT, timeout: int = 20) -> str:
         return resp.read().decode("utf-8", errors="replace")
 
 
-def fetch_nws_wind(lat: float, lon: float) -> tuple[float, int, str]:
-    try:
-        pts = json.loads(
-            http_get_text(f"https://api.weather.gov/points/{lat:.4f},{lon:.4f}", ua=NWS_USER_AGENT)
-        )
-        hourly_url = pts["properties"]["forecastHourly"]
-        fc = json.loads(http_get_text(hourly_url, ua=NWS_USER_AGENT))
-        p0 = fc["properties"]["periods"][0]
-        raw_wind = str(p0.get("windSpeed", "8 mph"))
-        nums = [float(tok) for tok in raw_wind.replace("to", " ").split() if tok.isdigit()]
-        wind_mph = max(nums) if nums else 8.0
-        temp_f = int(p0.get("temperature", 45))
-        short_fc = str(p0.get("shortForecast", "Clear"))[:28]
-        return wind_mph, temp_f, short_fc
-    except Exception:
-        return 10.0, 42, "NWS Fallback"
+def fetch_nws_wind(lat: float, lon: float) -> tuple[float, int, str] | None:
+    for attempt in range(2):
+        try:
+            pts = json.loads(
+                http_get_text(f"https://api.weather.gov/points/{lat:.4f},{lon:.4f}", ua=NWS_USER_AGENT)
+            )
+            hourly_url = pts["properties"]["forecastHourly"]
+            fc = json.loads(http_get_text(hourly_url, ua=NWS_USER_AGENT))
+            p0 = fc["properties"]["periods"][0]
+            raw_wind = str(p0.get("windSpeed", "8 mph"))
+            nums = [float(tok) for tok in raw_wind.replace("to", " ").split() if tok.isdigit()]
+            wind_mph = max(nums) if nums else 8.0
+            temp_f = int(p0.get("temperature", 45))
+            short_fc = str(p0.get("shortForecast", "Clear"))[:28]
+            return wind_mph, temp_f, short_fc
+        except Exception:
+            if attempt == 0:
+                time.sleep(1.5)
+    return None
 
 
 def fetch_upcoming_games(offline_demo: bool = False) -> list[dict]:
-    if not offline_demo:
+    if offline_demo:
+        return [
+            {
+                "away_team": "NYG",
+                "home_team": "SEA",
+                "week": "15",
+                "gameday": "Upcoming Slate",
+                "total_line": "43.5",
+                "spread_line": "-6.5",
+                "away_rest": "7",
+                "home_rest": "7",
+                "div_game": "0",
+                "surface": "fieldturf",
+            },
+            {
+                "away_team": "BUF",
+                "home_team": "GB",
+                "week": "15",
+                "gameday": "Upcoming Slate",
+                "total_line": "48.5",
+                "spread_line": "2.5",
+                "away_rest": "7",
+                "home_rest": "10",
+                "div_game": "0",
+                "surface": "grass",
+            },
+            {
+                "away_team": "MIN",
+                "home_team": "NE",
+                "week": "15",
+                "gameday": "Upcoming Slate",
+                "total_line": "41.5",
+                "spread_line": "3.0",
+                "away_rest": "7",
+                "home_rest": "7",
+                "div_game": "0",
+                "surface": "fieldturf",
+            },
+            {
+                "away_team": "DET",
+                "home_team": "CHI",
+                "week": "15",
+                "gameday": "Upcoming Slate",
+                "total_line": "46.5",
+                "spread_line": "4.5",
+                "away_rest": "7",
+                "home_rest": "7",
+                "div_game": "1",
+                "surface": "grass",
+            },
+        ]
+
+    for attempt in range(2):
         try:
             csv_text = http_get_text(
                 "https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv"
@@ -182,19 +227,195 @@ def fetch_upcoming_games(offline_demo: bool = False) -> list[dict]:
                     continue
                 if today <= gdate <= horizon:
                     upcoming.append(row)
-            if upcoming:
-                return upcoming[:16]
+            return upcoming[:16]
         except Exception:
-            pass
+            if attempt == 0:
+                time.sleep(1.5)
+    return []
 
-    # Deterministic open-data fallback (e.g., offseason or offline CI test)
-    return [
-        {"away_team": "BUF", "home_team": "CLE", "gameday": "Upcoming Slate", "total_line": "43.5", "spread_line": "-6.5"},
-        {"away_team": "DET", "home_team": "CHI", "gameday": "Upcoming Slate", "total_line": "46.5", "spread_line": "4.5"},
-        {"away_team": "PHI", "home_team": "PIT", "gameday": "Upcoming Slate", "total_line": "44.0", "spread_line": "-3.0"},
-        {"away_team": "SF", "home_team": "GB", "gameday": "Upcoming Slate", "total_line": "45.5", "spread_line": "-2.5"},
-        {"away_team": "MIA", "home_team": "NYJ", "gameday": "Upcoming Slate", "total_line": "42.5", "spread_line": "1.5"},
+
+def format_spoken_points(abs_pts: float) -> str:
+    rounded = round(abs_pts, 1)
+    if abs(rounded - 1.0) < 1e-9:
+        return "one full point"
+    return f"{rounded:.1f} points"
+
+
+def _describe_beat_game(idx: int, g: dict) -> str:
+    matchup = g["matchup_spoken"]
+    venue = g["venue"]
+    wind_mph = g["wind_mph"]
+    temp_f = g["temp_f"]
+    adj = g["wind_adj_pts"]
+    total_line = g.get("total_line")
+    rest_diff = g.get("rest_diff", 0)
+
+    total_phrase = f" on a {total_line:.1f} Vegas total" if total_line is not None else ""
+    if idx == 0:
+        if adj < 0:
+            return (
+                f"Wind kills NFL overs, cold weather doesn't: {matchup} at {venue} faces "
+                f"{wind_mph:.0f} mile-per-hour wind, shaving {format_spoken_points(abs(adj))} off the total{total_phrase}."
+            )
+        if not g.get("is_indoor") and temp_f <= 38:
+            return (
+                f"Cold weather alone doesn't move NFL totals: {matchup} at {venue} kicks off at "
+                f"{temp_f} degrees with only {wind_mph:.0f} mile-per-hour wind, a zero-point weather trap."
+            )
+        return (
+            f"Clean weather across this week's NFL slate: {matchup} at {venue} checks in at "
+            f"{temp_f} degrees with {wind_mph:.0f} mile-per-hour wind{total_phrase}."
+        )
+
+    if adj < 0:
+        return (
+            f"Next, {matchup} at {venue} hits {wind_mph:.0f} mile-per-hour wind at {temp_f} degrees, "
+            f"trimming {format_spoken_points(abs(adj))} from the projected total."
+        )
+    if not g.get("is_indoor") and temp_f <= 38:
+        rest_note = f" with a {abs(rest_diff)}-day rest gap" if abs(rest_diff) >= 2 else ""
+        return (
+            f"{'Meanwhile, ' if idx == 1 else 'And '}{matchup} at {venue} is a classic cold myth at "
+            f"{temp_f} degrees with {wind_mph:.0f} mile-per-hour wind{rest_note}, zero weather penalty."
+        )
+    if g.get("is_indoor"):
+        return (
+            f"{'Meanwhile, ' if idx == 1 else 'And '}{matchup} plays indoors at {venue}{total_phrase} "
+            "with zero weather drag."
+        )
+    return (
+        f"{'Meanwhile, ' if idx == 1 else 'And '}{matchup} at {venue} has clean {temp_f}-degree air "
+        f"and {wind_mph:.0f} mile-per-hour wind{total_phrase}."
+    )
+
+
+def build_fallback_segments(top_games: list[dict]) -> list[str]:
+    beats = [_describe_beat_game(i, top_games[i]) for i in range(min(3, len(top_games)))]
+    while len(beats) < 3:
+        beats.append("Check all sixteen matchups inside this week's weather model.")
+    beats.append(CHANNEL_CTA_BEAT)
+    return beats
+
+
+def build_allowed_numbers(top_games: list[dict]) -> set[float]:
+    allowed = set(VERIFIED_BASE_NUMBERS)
+    for g in top_games[:3]:
+        for key in ("week", "wind_mph", "temp_f", "total_line", "away_rest", "home_rest"):
+            val = g.get(key)
+            if val is not None:
+                allowed.add(float(val))
+        if g.get("spread_line") is not None:
+            allowed.add(abs(float(g["spread_line"])))
+        if g.get("rest_diff") is not None:
+            allowed.add(float(abs(int(g["rest_diff"]))))
+        abs_pts = abs(float(g.get("wind_adj_pts", 0.0)))
+        allowed.add(abs_pts)
+        allowed.add(round(abs_pts, 1))
+        allowed.add(round(abs_pts, 2))
+        for team_key in ("away_team", "home_team"):
+            nick = team_nickname(str(g.get(team_key, "")))
+            for tok in re.findall(r"\d+(?:\.\d+)?", nick):
+                allowed.add(float(tok))
+    return allowed
+
+
+def _number_in_whitelist(val: float, allowed: set[float]) -> bool:
+    return any(abs(val - a) <= 1e-9 for a in allowed)
+
+
+def verify_narration_segments(segments: object, top_games: list[dict]) -> tuple[bool, str]:
+    if not isinstance(segments, list) or len(segments) != 4:
+        return False, "segment count != 4"
+    if not all(isinstance(s, str) and s.strip() for s in segments):
+        return False, "empty or non-string segment"
+
+    joined = " ".join(s.strip() for s in segments)
+    word_count = len(joined.split())
+    if word_count < 25 or word_count > 125:
+        return False, f"word count out of range ({word_count})"
+
+    unwrapped = re.sub(r"(?<=\d),(?=\d{3}\b)", "", joined)
+    allowed = build_allowed_numbers(top_games)
+    for tok in re.findall(r"\d+(?:\.\d+)?", unwrapped):
+        num = float(tok)
+        if not _number_in_whitelist(num, allowed):
+            return False, f"unverified number '{tok}'"
+
+    lower_joined = joined.lower()
+    for g in top_games[:3]:
+        away_nick = team_nickname(str(g.get("away_team", ""))).lower()
+        home_nick = team_nickname(str(g.get("home_team", ""))).lower()
+        if away_nick and away_nick not in lower_joined:
+            return False, f"missing nickname '{away_nick}'"
+        if home_nick and home_nick not in lower_joined:
+            return False, f"missing nickname '{home_nick}'"
+
+    return True, "ok"
+
+
+def maybe_gemini_script(top_games: list[dict], fallback_segments: list[str]) -> tuple[list[str], str]:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key or len(top_games) < 3:
+        return fallback_segments, "fallback"
+
+    fact_games = [
+        {
+            "matchup_nicknames": g["matchup_spoken"],
+            "venue": g["venue"],
+            "week": g["week"],
+            "wind_mph": g["wind_mph"],
+            "temp_f": g["temp_f"],
+            "forecast": g["forecast"],
+            "wind_adj_pts": g["wind_adj_pts"],
+            "total_line": g["total_line"],
+            "rest_diff": g["rest_diff"],
+            "div_game": g["div_game"],
+        }
+        for g in top_games[:3]
     ]
+    prompt = (
+        "You are a sharp NFL quantitative betting analyst writing a 4-beat YouTube Short voiceover "
+        "(55-70 words total, 4 crisp spoken sentences). Return strict JSON: "
+        '{"narration_segments": [seg1, seg2, seg3, seg4]}.\n'
+        "Rules:\n"
+        "- Beat 1: Scroll-stopping analytical hook + Game 1 (vary phrasing naturally).\n"
+        "- Beat 2: Game 2 (contrast high wind vs. cold-myth trap or Vegas total).\n"
+        "- Beat 3: Game 3 (highlight wind, cold myth, divisional matchup, or rest-day mismatch if notable).\n"
+        "- Beat 4: Mention the 6-tab Excel sheet for FanDuel, DraftKings, and Pinnacle and direct viewers "
+        "to tap the tool link on the Dominic The Analyst channel page.\n"
+        "- NEVER use raw 2-3 letter tickers (always use full team nicknames from matchup_nicknames).\n"
+        "- Say 'one full point' instead of '1.0 points', and avoid robotic 'negative X.XX point adjustment'.\n"
+        "- CRITICAL: Use ONLY numbers present in the verified JSON facts below or these verified backtest "
+        "constants: 1184 games, 62.7% (or 63%) Under rate at 15+ mph wind, 12 mph wind threshold, 6-tab Excel.\n"
+        f"Verified top 3 games JSON: {json.dumps(fact_games)}"
+    )
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-3.8-flash:generateContent?key={api_key}"
+    )
+    body = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7},
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            resp_json = json.loads(resp.read().decode("utf-8"))
+        raw_text = resp_json["candidates"][0]["content"]["parts"][0]["text"].strip()
+        parsed = json.loads(raw_text)
+        segments = parsed.get("narration_segments")
+        ok, reason = verify_narration_segments(segments, top_games)
+        if ok:
+            return [s.strip() for s in segments], "gemini"
+        print(f"[Warn] Gemini script rejected ({reason}); using deterministic fallback.")
+    except Exception as exc:
+        print(f"[Warn] Gemini script failed ({exc}); using deterministic fallback.")
+    return fallback_segments, "fallback"
 
 
 def maybe_gemini_summary(rows: list[dict]) -> str:
@@ -230,6 +451,20 @@ def maybe_gemini_summary(rows: list[dict]) -> str:
         return fallback
 
 
+def _verdict_pill(is_indoor: bool, wind_mph: float, temp_f: int, total_line: float | None) -> str:
+    if wind_mph >= 15.0:
+        return "UNDER LEAN • 62.7% Hist. Under (15+ mph)"
+    if wind_mph > 12.0:
+        return "SLIGHT UNDER DRAG • -0.32 pts/mph > 12"
+    if not is_indoor and temp_f <= 38:
+        return "COLD MYTH TRAP • Calm Wind = 0.0 pt Penalty"
+    if is_indoor:
+        if total_line is not None and total_line >= 47.0:
+            return "DOME TRACK • Clean Passing Environment"
+        return "INDOOR DOME • Zero Weather Drag (0.0 pt)"
+    return "CLEAN AIR • No Weather Penalty (0.0 pt)"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--offline-demo", action="store_true")
@@ -238,53 +473,107 @@ def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     reports_dir = repo_root / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     games = fetch_upcoming_games(offline_demo=args.offline_demo)
+    if not games:
+        offseason_md = (
+            "# NFL Weekly Stadium Weather, 3-Book EV & SGP Copula Radar\n\n"
+            f"*Last checked via GitHub Actions (`{stamp}`): no upcoming NFL slate within 9 days.*\n\n"
+            f"[NFL Prop EV, 3-Book Odds & SGP Calculator Excel]({ACTOR_URL})\n"
+        )
+        (repo_root / "README.md").write_text(offseason_md, encoding="utf-8")
+        (reports_dir / "latest_nfl_weather_ev_radar.md").write_text(offseason_md, encoding="utf-8")
+        (reports_dir / "social_digest.md").write_text(
+            f"# Ready-to-Share Quant Digest ({stamp})\n\nNo upcoming NFL games scheduled in the next 9 days.\n\n{ACTOR_URL}\n",
+            encoding="utf-8",
+        )
+        (reports_dir / "short_payload.json").write_text(
+            json.dumps(
+                {
+                    "generated_at": stamp,
+                    "skip_short_upload": True,
+                    "skip_reason": "No real NFL games scheduled in the next 9 days.",
+                    "top_games": [],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        print("[OK] No real NFL games in next 9 days; wrote skip_short_upload=true.")
+        return 0
+
     evaluated = []
+    nws_missing = False
     for idx, g in enumerate(games):
         home = (g.get("home_team") or "CHI").strip()
         away = (g.get("away_team") or "DET").strip()
         matchup = f"{away} @ {home}"
+        matchup_nicknames = f"{team_nickname(away)} @ {team_nickname(home)}"
+        matchup_spoken = f"{team_nickname(away)} at {team_nickname(home)}"
+
+        week = _safe_int(g.get("week"))
+        total_line = _safe_float(g.get("total_line"))
+        spread_line = _safe_float(g.get("spread_line"))
+        away_rest = _safe_int(g.get("away_rest"))
+        home_rest = _safe_int(g.get("home_rest"))
+        rest_diff = (home_rest - away_rest) if (home_rest is not None and away_rest is not None) else 0
+        div_game = _safe_int(g.get("div_game")) == 1
+        surface = (g.get("surface") or "").strip()
+
         if home in OUTDOOR_STADIUMS:
             venue, lat, lon = OUTDOOR_STADIUMS[home]
             is_indoor = False
             if args.offline_demo:
-                demo_winds = [19.0, 17.0, 15.0, 13.0, 11.0]
+                demo_winds = [16.0, 5.0, 2.0, 6.0]
+                demo_temps = [55, 35, 35, 42]
                 wind_mph = demo_winds[idx % len(demo_winds)]
-                temp_f, cond = 34, "Breezy / Cold"
+                temp_f = demo_temps[idx % len(demo_temps)]
+                cond = "Chance Light Rain" if wind_mph >= 15 else "Partly Cloudy"
             else:
-                wind_mph, temp_f, cond = fetch_nws_wind(lat, lon)
+                nws = fetch_nws_wind(lat, lon)
+                if nws is None:
+                    nws_missing = True
+                    wind_mph, temp_f, cond = 0.0, 50, "NWS Unavailable"
+                else:
+                    wind_mph, temp_f, cond = nws
             excess_wind = max(0.0, wind_mph - 12.0)
             wind_adj_pts = round(-0.3197 * excess_wind, 2)
             wind_adj_pts = 0.0 if abs(wind_adj_pts) < 0.005 else wind_adj_pts
-            if wind_mph >= 15.0:
-                signal = "HIGH-WIND UNDER WATCH (62.65% Hist.)"
-            elif wind_mph > 12.0:
-                signal = "MODERATE WIND DRAG"
-            elif temp_f <= 38:
-                signal = "COLD KICKOFF WATCH"
-            else:
-                signal = "NEUTRAL OUTDOOR"
+            signal = (
+                "NWS Forecast Unavailable"
+                if cond == "NWS Unavailable"
+                else _verdict_pill(is_indoor, wind_mph, temp_f, total_line)
+            )
         else:
             venue = f"{home} Dome / Controlled Roof"
             is_indoor = True
             wind_mph, temp_f, cond = 0.0, 70, "Indoor / Dome"
             wind_adj_pts = 0.0
-            signal = "INDOOR / PASS-FRIENDLY"
+            signal = _verdict_pill(is_indoor, wind_mph, temp_f, total_line)
 
         evaluated.append(
             {
                 "away_team": away,
                 "home_team": home,
                 "matchup": matchup,
-                "matchup_spoken": f"{team_nickname(away)} at {team_nickname(home)}",
-                "gameday": g.get("gameday", "Upcoming"),
+                "matchup_nicknames": matchup_nicknames,
+                "matchup_spoken": matchup_spoken,
+                "week": week,
+                "gameday": (g.get("gameday") or "Upcoming").strip(),
                 "venue": venue,
                 "is_indoor": is_indoor,
                 "wind_mph": wind_mph,
                 "temp_f": temp_f,
                 "forecast": cond,
                 "wind_adj_pts": wind_adj_pts,
+                "total_line": total_line,
+                "spread_line": spread_line,
+                "away_rest": away_rest,
+                "home_rest": home_rest,
+                "rest_diff": rest_diff,
+                "div_game": div_game,
+                "surface": surface,
                 "signal": signal,
             }
         )
@@ -298,14 +587,18 @@ def main() -> int:
         )
     )
     brief = maybe_gemini_summary(evaluated)
-    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     table_lines = [
         "| Matchup | Venue | NOAA Wind & Temp | v2.1 Total Delta | Quantitative Signal |",
         "| :--- | :--- | :--- | ---: | :--- |",
     ]
     for r in evaluated:
-        wx = "Dome (70F)" if r["is_indoor"] else f"{r['wind_mph']:.0f} mph, {r['temp_f']}F ({r['forecast']})"
+        if r["is_indoor"]:
+            wx = "Dome (70F)"
+        elif r["forecast"] == "NWS Unavailable":
+            wx = "NWS Unavailable"
+        else:
+            wx = f"{r['wind_mph']:.0f} mph, {r['temp_f']}F ({r['forecast']})"
         table_lines.append(
             f"| **{r['matchup']}** | {r['venue']} | {wx} | `{r['wind_adj_pts']:+.2f} pts` | {r['signal']} |"
         )
@@ -363,18 +656,50 @@ Generate your own 6-tab formula-driven Excel (.xlsx) model comparing FanDuel, Dr
 """
     (reports_dir / "social_digest.md").write_text(social_md, encoding="utf-8")
 
+    top_four = evaluated[:4]
+    slate_week = next((g["week"] for g in evaluated if g.get("week") is not None), None)
+    all_windy = len(evaluated[:3]) == 3 and all(g["wind_mph"] > 12.0 for g in evaluated[:3])
+    if all_windy:
+        headline = f"WEEK {slate_week} NFL WEATHER & TOTALS RADAR" if slate_week else "NFL WEATHER & TOTALS RADAR"
+    else:
+        headline = "WIND vs. COLD: NFL TOTALS CHECK"
+
+    if nws_missing and not args.offline_demo:
+        short_payload = {
+            "generated_at": stamp,
+            "week": slate_week,
+            "skip_short_upload": True,
+            "skip_reason": "Live NOAA api.weather.gov forecast unavailable for one or more outdoor stadiums.",
+            "top_games": top_four,
+        }
+        (reports_dir / "short_payload.json").write_text(
+            json.dumps(short_payload, indent=2), encoding="utf-8"
+        )
+        print("[Warn] NWS forecast unavailable for an outdoor game; wrote skip_short_upload=true.")
+        return 0
+
+    fallback_segments = build_fallback_segments(evaluated[:3])
+    segments, script_source = maybe_gemini_script(evaluated[:3], fallback_segments)
+
     short_payload = {
         "generated_at": stamp,
-        "headline": "NFL STADIUM WIND & EV RADAR",
-        "subhead": "2021-2025 Calibrated (-0.32 pts/mph >12 mph | 62.65% >=15 mph Under)",
-        "narration": build_narration(evaluated[:3]),
-        "top_games": evaluated[:4],
+        "week": slate_week,
+        "skip_short_upload": False,
+        "headline": headline,
+        "subhead": "1,184-Game Model: 15+ mph Wind Hits UNDER 62.7% (Cold Alone Doesn't)",
+        "script_source": script_source,
+        "narration_segments": segments,
+        "narration": " ".join(segments),
+        "top_games": top_four,
         "cta_url": "apify.com/dominic_the_analyst/nfl-odds-prop-sgp-calculator",
     }
     (reports_dir / "short_payload.json").write_text(
         json.dumps(short_payload, indent=2), encoding="utf-8"
     )
-    print(f"[OK] Generated README.md, weekly radar, social digest, and short_payload.json ({len(evaluated)} games).")
+    print(
+        f"[OK] Generated README.md, weekly radar, social digest, and short_payload.json "
+        f"({len(evaluated)} games, script_source={script_source})."
+    )
     return 0
 
 

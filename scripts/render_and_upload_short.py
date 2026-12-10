@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """
 Renders a 1080x1920 vertical YouTube Short MP4 from reports/short_payload.json
-using Pillow + ffmpeg, synthesizes free-tier Gemini 3.8 Flash TTS audio when
-GEMINI_API_KEY is present (falling back to silent/ambient track if omitted),
+using Pillow + ffmpeg, synthesizes free-tier Gemini 3.8 Flash TTS audio with
+pure-Python PCM cleaning and exact 4-beat breath-pause synchronization,
 and uploads to YouTube Data API v3 when YOUTUBE_REFRESH_TOKEN is configured.
 
 Guaranteed $0.00 runtime cost on public GitHub Actions + unbilled AI Studio Free Tier.
 """
 
 import argparse
+from array import array
 import base64
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -24,11 +26,13 @@ import wave
 
 from PIL import Image, ImageDraw, ImageFont
 
-USER_AGENT = "DominicTheAnalyst-ShortsPipeline/2.1"
+USER_AGENT = "DominicTheAnalyst-ShortsPipeline/2.2"
 PLAYLIST_TITLE = "Applied Quant Lab: NFL Weather & EV"
 SAFE_X_MIN = 76
 SAFE_X_MAX = 920
-SAFE_WIDTH = SAFE_X_MAX - SAFE_X_MIN
+SAFE_WIDTH = SAFE_X_MAX - SAFE_X_MIN  # 844 px
+TTS_SAMPLE_RATE = 24000
+TRAILING_SILENCE_SEC = 0.20
 
 
 def _resolve_ffmpeg() -> str:
@@ -81,6 +85,19 @@ def fit_font(
     return load_font(min_size, bold=bold)
 
 
+def _pill_colors(signal: str, wind_mph: float, is_dimmed: bool) -> tuple[str, str, str]:
+    """Return (pill_bg, pill_outline, text_color) for a verdict pill."""
+    if is_dimmed:
+        return "#16203A", "#2A395B", "#6F81A0"
+    if wind_mph >= 15.0 or signal.startswith("UNDER LEAN"):
+        return "#3B1826", "#FF6B6B", "#FF8585"
+    if wind_mph > 12.0 or signal.startswith("SLIGHT UNDER"):
+        return "#382D16", "#FFD166", "#FFD166"
+    if "COLD MYTH" in signal:
+        return "#142E47", "#5BC0EB", "#7ED0F2"
+    return "#103537", "#00D4AA", "#4CE8C8"
+
+
 def render_scene(
     payload: dict,
     out_png: Path,
@@ -91,32 +108,33 @@ def render_scene(
     img = Image.new("RGB", (1080, 1920), "#0B132B")
     draw = ImageDraw.Draw(img)
 
-    # Top progress bar across full canvas width
+    # Top progress bar
     draw.rectangle([(0, 0), (1080, 18)], fill="#1C2541")
     fill_x = max(1, min(1080, int(round(1080 * progress))))
     draw.rectangle([(0, 0), (fill_x, 18)], fill="#00D4AA")
 
-    # Safe-zone header (x = 76..920, y = 90..250)
-    badge_text = "DOMINIC THE ANALYST  |  NFL QUANT"
-    f_badge = fit_font(draw, badge_text, SAFE_WIDTH, 28, 18, bold=True)
-    draw.text((SAFE_X_MIN, 90), badge_text, fill="#00D4AA", font=f_badge)
+    # Safe-zone header (x = 76..920, y = 90..246)
+    week = payload.get("week")
+    eyebrow = f"DOMINIC THE ANALYST  •  WEEK {week} NFL QUANT" if week else "DOMINIC THE ANALYST  •  NFL QUANT"
+    f_badge = fit_font(draw, eyebrow, SAFE_WIDTH, 26, 16, bold=True)
+    draw.text((SAFE_X_MIN, 90), eyebrow, fill="#00D4AA", font=f_badge)
 
-    headline = payload["headline"]
-    f_title = fit_font(draw, headline, SAFE_WIDTH, 52, 28, bold=True)
-    draw.text((SAFE_X_MIN, 134), headline, fill="#FFFFFF", font=f_title)
+    headline = payload.get("headline", "WIND vs. COLD: NFL TOTALS CHECK")
+    f_title = fit_font(draw, headline, SAFE_WIDTH, 48, 26, bold=True)
+    draw.text((SAFE_X_MIN, 132), headline, fill="#FFFFFF", font=f_title)
 
-    sub_text = "NOAA Hourly Kickoff Wind + 2021-2025 Ridge Model"
-    f_sub_hdr = fit_font(draw, sub_text, SAFE_WIDTH, 26, 16, bold=False)
-    draw.text((SAFE_X_MIN, 200), sub_text, fill="#A9BCD0", font=f_sub_hdr)
+    sub_text = payload.get("subhead", "1,184-Game Model: 15+ mph Wind Hits UNDER 62.7% (Cold Alone Doesn't)")
+    f_sub_hdr = fit_font(draw, sub_text, SAFE_WIDTH, 24, 15, bold=False)
+    draw.text((SAFE_X_MIN, 198), sub_text, fill="#A9BCD0", font=f_sub_hdr)
 
-    draw.line([(SAFE_X_MIN, 246), (SAFE_X_MAX, 246)], fill="#243456", width=2)
+    draw.line([(SAFE_X_MIN, 244), (SAFE_X_MAX, 244)], fill="#243456", width=2)
 
-    # 4 matchup cards inside safe zone (x = 76..920, y = 266..1314)
-    inner_left = SAFE_X_MIN + 28
-    inner_right = SAFE_X_MAX - 28
-    inner_width = inner_right - inner_left  # 788 px
+    # 4 matchup cards inside safe zone (x = 76..920, y = 262..1310)
+    inner_left = SAFE_X_MIN + 26
+    inner_right = SAFE_X_MAX - 26
+    inner_width = inner_right - inner_left  # 792 px
 
-    y = 266
+    y = 262
     for idx_0, g in enumerate(payload["top_games"][:4]):
         idx = idx_0 + 1
         is_active = active_card == idx_0
@@ -124,24 +142,22 @@ def render_scene(
 
         if is_active:
             card_fill, card_outline, outline_w = "#223154", "#00D4AA", 5
-            title_color, venue_color, wx_color = "#FFFFFF", "#E6EEF8", "#C4D4E6"
+            title_color, venue_color, wx_color, muted_color = "#FFFFFF", "#E6EEF8", "#C4D4E6", "#94A3B8"
         elif is_dimmed:
             card_fill, card_outline, outline_w = "#111930", "#222E4A", 2
-            title_color, venue_color, wx_color = "#7A8AA6", "#5C6D8A", "#5C6D8A"
+            title_color, venue_color, wx_color, muted_color = "#7A8AA6", "#5C6D8A", "#5C6D8A", "#4B5B78"
         else:
             card_fill, card_outline, outline_w = "#1C2541", "#3A506B", 3
-            title_color, venue_color, wx_color = "#FFFFFF", "#D8E2DC", "#A9BCD0"
+            title_color, venue_color, wx_color, muted_color = "#FFFFFF", "#D8E2DC", "#A9BCD0", "#94A3B8"
 
+        wind_mph = float(g.get("wind_mph", 0.0))
+        adj = float(g.get("wind_adj_pts", 0.0))
         if is_dimmed:
-            badge_color = "#4E627A"
-        elif g["wind_mph"] >= 15:
-            badge_color = "#FF6B6B"
-        elif g["wind_mph"] > 12:
-            badge_color = "#FFD166"
-        elif g.get("signal") == "COLD KICKOFF WATCH":
-            badge_color = "#5BC0EB"
+            delta_color = "#5C6D8A"
+        elif adj < 0:
+            delta_color = "#FF6B6B" if wind_mph >= 15.0 else "#FFD166"
         else:
-            badge_color = "#00D4AA"
+            delta_color = muted_color
 
         draw.rounded_rectangle(
             [(SAFE_X_MIN, y), (SAFE_X_MAX, y + 244)],
@@ -151,29 +167,52 @@ def render_scene(
             width=outline_w,
         )
 
-        matchup_label = f"#{idx}  {g['matchup']}"
-        delta_label = f"{g['wind_adj_pts']:+.2f} pts"
-        f_matchup = fit_font(draw, matchup_label, 480, 40, 24, bold=True)
-        f_delta = fit_font(draw, delta_label, 270, 38, 22, bold=True)
-        draw.text((inner_left, y + 24), matchup_label, fill=title_color, font=f_matchup)
+        matchup_label = f"#{idx}  {g.get('matchup_nicknames') or g['matchup']}"
+        delta_label = f"Total {adj:.1f} pt" if adj < 0 else "0.0 pt"
+        f_matchup = fit_font(draw, matchup_label, 520, 34, 22, bold=True)
+        f_delta = fit_font(draw, delta_label, 240, 32, 20, bold=True)
+        draw.text((inner_left, y + 22), matchup_label, fill=title_color, font=f_matchup)
+
         delta_bbox = draw.textbbox((0, 0), delta_label, font=f_delta)
         delta_w = delta_bbox[2] - delta_bbox[0]
-        draw.text((inner_right - delta_w, y + 26), delta_label, fill=badge_color, font=f_delta)
+        draw.text((inner_right - delta_w, y + 24), delta_label, fill=delta_color, font=f_delta)
 
+        total_line = g.get("total_line")
+        if total_line is not None:
+            ou_label = f"Vegas O/U {float(total_line):.1f}"
+            f_ou = fit_font(draw, ou_label, 240, 22, 16, bold=False)
+            ou_bbox = draw.textbbox((0, 0), ou_label, font=f_ou)
+            draw.text((inner_right - (ou_bbox[2] - ou_bbox[0]), y + 68), ou_label, fill=muted_color, font=f_ou)
+
+        venue_max_w = 510 if total_line is not None else inner_width
         venue_text = str(g["venue"])
-        f_venue = fit_font(draw, venue_text, inner_width, 28, 18, bold=False)
-        draw.text((inner_left, y + 86), venue_text, fill=venue_color, font=f_venue)
+        f_venue = fit_font(draw, venue_text, venue_max_w, 26, 17, bold=False)
+        draw.text((inner_left, y + 76), venue_text, fill=venue_color, font=f_venue)
 
         if g.get("is_indoor"):
             wx_str = "Indoor / Controlled Roof"
         else:
-            wx_str = f"{g['wind_mph']:.0f} mph Wind  |  {g['temp_f']}F  |  {g.get('forecast', '')}"
-        f_wx = fit_font(draw, wx_str, inner_width, 26, 16, bold=False)
-        draw.text((inner_left, y + 132), wx_str, fill=wx_color, font=f_wx)
+            wx_str = f"{wind_mph:.0f} mph Wind  •  {g['temp_f']}°F  •  {g.get('forecast', '')}"
+        f_wx = fit_font(draw, wx_str, inner_width, 24, 16, bold=False)
+        draw.text((inner_left, y + 120), wx_str, fill=wx_color, font=f_wx)
 
         sig_text = str(g["signal"])
-        f_sig = fit_font(draw, sig_text, inner_width, 24, 16, bold=True)
-        draw.text((inner_left, y + 182), sig_text, fill=badge_color, font=f_sig)
+        pill_bg, pill_outline, pill_fg = _pill_colors(sig_text, wind_mph, is_dimmed)
+        f_sig = fit_font(draw, sig_text, inner_width - 28, 22, 14, bold=True)
+        sig_bbox = draw.textbbox((0, 0), sig_text, font=f_sig)
+        sig_h = sig_bbox[3] - sig_bbox[1]
+        pill_top = y + 172
+        pill_bot = y + 224
+        draw.rounded_rectangle(
+            [(inner_left, pill_top), (inner_right, pill_bot)],
+            radius=14,
+            fill=pill_bg,
+            outline=pill_outline,
+            width=2,
+        )
+        text_y = pill_top + max(6, ((pill_bot - pill_top) - sig_h) // 2 - sig_bbox[1])
+        draw.text((inner_left + 16, text_y), sig_text, fill=pill_fg, font=f_sig)
+
         y += 268
 
     # Emerald CTA Banner inside safe zone (x = 76..920, y = 1344..1510)
@@ -191,7 +230,7 @@ def render_scene(
     cta_line1 = "6-TAB EXCEL (.XLSX) + 3-BOOK SGP ENGINE"
     cta_line2 = "Link on @dominictheanalyst  •  apify.com/dominic_the_analyst"
     f_cta1 = fit_font(draw, cta_line1, inner_width, 28, 18, bold=True)
-    f_cta2 = fit_font(draw, cta_line2, inner_width, 26, 16, bold=True)
+    f_cta2 = fit_font(draw, cta_line2, inner_width, 25, 16, bold=True)
 
     center_x = (SAFE_X_MIN + SAFE_X_MAX) // 2
     b1 = draw.textbbox((0, 0), cta_line1, font=f_cta1)
@@ -204,10 +243,9 @@ def render_scene(
 
 def render_scenes(payload: dict, reports_dir: Path) -> list[Path]:
     specs = [
-        (0, False, 0.20),
-        (1, False, 0.40),
-        (2, False, 0.60),
-        (None, False, 0.80),
+        (0, False, 0.25),
+        (1, False, 0.50),
+        (2, False, 0.75),
         (None, True, 1.00),
     ]
     paths: list[Path] = []
@@ -219,11 +257,125 @@ def render_scenes(payload: dict, reports_dir: Path) -> list[Path]:
     return paths
 
 
-def get_wav_duration(wav_path: Path) -> float:
+def clean_pcm_audio(pcm_bytes: bytes, sample_rate: int = TTS_SAMPLE_RATE) -> bytes:
+    """Strip DC offset, trim trailing vocoder noise, normalize speech RMS to -16 dBFS, cosine fade-out, and pad 200ms silence."""
+    samples = array("h")
+    samples.frombytes(pcm_bytes[: len(pcm_bytes) - (len(pcm_bytes) % 2)])
+    if not samples:
+        return pcm_bytes
+
+    n = len(samples)
+    mean_dc = sum(samples) / n
+    centered = [float(s) - mean_dc for s in samples]
+
+    frame_len = max(1, int(round(0.020 * sample_rate)))  # 20ms frames
+    voiced_frames: list[int] = []
+    last_voiced_end = 0
+    for start in range(0, n, frame_len):
+        end = min(n, start + frame_len)
+        chunk = centered[start:end]
+        rms = math.sqrt(sum(x * x for x in chunk) / len(chunk))
+        if rms > 400.0:
+            voiced_frames.append(start)
+            last_voiced_end = end
+
+    if not voiced_frames:
+        return array("h", [0] * int(round(TRAILING_SILENCE_SEC * sample_rate))).tobytes()
+
+    pad_after_speech = int(round(0.100 * sample_rate))  # 100ms after last voiced frame
+    trimmed_len = min(n, last_voiced_end + pad_after_speech)
+    trimmed = centered[:trimmed_len]
+
+    # Constant scalar gain based on voiced speech RMS -> -16 dBFS, peak-capped at 29000
+    voiced_sq = 0.0
+    voiced_count = 0
+    for start in voiced_frames:
+        if start >= trimmed_len:
+            break
+        end = min(trimmed_len, start + frame_len)
+        chunk = trimmed[start:end]
+        voiced_sq += sum(x * x for x in chunk)
+        voiced_count += len(chunk)
+
+    speech_rms = math.sqrt(voiced_sq / max(1, voiced_count))
+    target_rms = 32768.0 * (10.0 ** (-16.0 / 20.0))  # ~5193.5
+    gain = (target_rms / speech_rms) if speech_rms > 1.0 else 1.0
+    peak = max((abs(x) for x in trimmed), default=1.0)
+    if peak * gain > 29000.0:
+        gain = 29000.0 / peak
+
+    scaled = [x * gain for x in trimmed]
+
+    # Smooth 80ms cosine fade-out to exact 0
+    fade_len = min(len(scaled), int(round(0.080 * sample_rate)))
+    fade_start = len(scaled) - fade_len
+    for k in range(fade_len):
+        factor = 0.5 * (1.0 + math.cos(math.pi * (k + 1) / fade_len))
+        scaled[fade_start + k] *= factor
+    if fade_len > 0:
+        scaled[-1] = 0.0
+
+    out = array("h", (max(-32767, min(32767, int(round(x)))) for x in scaled))
+    silence_pad = int(round(TRAILING_SILENCE_SEC * sample_rate))
+    out.extend([0] * silence_pad)
+    return out.tobytes()
+
+
+def compute_scene_durations(
+    segments: list[str],
+    wav_path: Path | None,
+    default_duration: float = 20.0,
+) -> list[float]:
+    """Compute 4 scene durations snapped to lowest-RMS 25ms breath pauses within +-1.4s of char ratios."""
+    seg_texts = [s.strip() for s in segments[:4]]
+    while len(seg_texts) < 4:
+        seg_texts.append("channel")
+    weights = [max(1, len(s)) for s in seg_texts]
+    total_chars = float(sum(weights))
+
+    if not (wav_path and wav_path.exists()):
+        return [round(default_duration * (w / total_chars), 3) for w in weights]
+
     with wave.open(str(wav_path), "rb") as wf:
-        frames = wf.getnframes()
-        rate = wf.getframerate()
-    return frames / float(rate) if rate else 20.0
+        rate = wf.getframerate() or TTS_SAMPLE_RATE
+        n_frames = wf.getnframes()
+        raw = wf.readframes(n_frames)
+
+    samples = array("h")
+    samples.frombytes(raw[: len(raw) - (len(raw) % 2)])
+    total_dur = len(samples) / float(rate)
+    speech_dur = max(2.0, total_dur - TRAILING_SILENCE_SEC)
+
+    win_samples = max(1, int(round(0.025 * rate)))  # 25ms RMS search window
+    step_samples = max(1, win_samples // 2)
+    search_rad = 1.4
+    min_scene = 0.6
+
+    boundaries = [0.0]
+    cum_chars = 0.0
+    for i in range(3):
+        cum_chars += weights[i]
+        target_t = speech_dur * (cum_chars / total_chars)
+        low_t = max(boundaries[-1] + min_scene, target_t - search_rad)
+        high_t = min(total_dur - (3 - i) * min_scene, target_t + search_rad)
+        if low_t >= high_t:
+            boundaries.append(round(low_t, 3))
+            continue
+
+        low_idx = max(0, int(round(low_t * rate)))
+        high_idx = min(len(samples) - win_samples, int(round(high_t * rate)))
+        best_t = target_t
+        best_rms = float("inf")
+        for idx in range(low_idx, max(low_idx + 1, high_idx + 1), step_samples):
+            chunk = samples[idx : idx + win_samples]
+            rms = math.sqrt(sum(s * s for s in chunk) / len(chunk))
+            if rms < best_rms:
+                best_rms = rms
+                best_t = (idx + win_samples / 2.0) / float(rate)
+        boundaries.append(round(best_t, 3))
+    boundaries.append(round(total_dur, 3))
+
+    return [round(boundaries[i + 1] - boundaries[i], 3) for i in range(4)]
 
 
 def maybe_synthesize_tts(narration: str, wav_path: Path) -> bool:
@@ -253,12 +405,13 @@ def maybe_synthesize_tts(narration: str, wav_path: Path) -> bool:
         with urllib.request.urlopen(req, timeout=40) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         b64_pcm = data["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
-        pcm_bytes = base64.b64decode(b64_pcm)
+        raw_pcm = base64.b64decode(b64_pcm)
+        cleaned_pcm = clean_pcm_audio(raw_pcm, sample_rate=TTS_SAMPLE_RATE)
         with wave.open(str(wav_path), "wb") as wf:
             wf.setnchannels(1)
             wf.setsampwidth(2)
-            wf.setframerate(24000)
-            wf.writeframes(pcm_bytes)
+            wf.setframerate(TTS_SAMPLE_RATE)
+            wf.writeframes(cleaned_pcm)
         return True
     except Exception as exc:
         print(f"[Info] Free-tier TTS skipped ({exc}); building clean silent Short MP4.")
@@ -267,15 +420,15 @@ def maybe_synthesize_tts(narration: str, wav_path: Path) -> bool:
 
 def build_mp4(
     scene_paths: list[Path],
+    segments: list[str],
     wav_path: Path | None,
     mp4_path: Path,
     default_duration: float = 20.0,
-) -> None:
+) -> list[float]:
     ffmpeg_bin = _resolve_ffmpeg()
     has_audio = bool(wav_path and wav_path.exists())
-    total_dur = get_wav_duration(wav_path) if has_audio and wav_path else default_duration
-    weights = [0.24, 0.22, 0.20, 0.14, 0.20]
-    durations = [round(total_dur * w, 3) for w in weights]
+    durations = compute_scene_durations(segments, wav_path if has_audio else None, default_duration)
+    total_dur = sum(durations)
 
     with tempfile.TemporaryDirectory() as tmpdir:
         concat_path = Path(tmpdir) / "scenes.txt"
@@ -294,7 +447,6 @@ def build_mp4(
                 "-f", "concat", "-safe", "0", "-i", str(concat_path),
                 "-i", str(wav_path),
                 "-vf", "fps=30,format=yuv420p",
-                "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
                 "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
                 "-shortest", "-movflags", "+faststart",
@@ -313,6 +465,7 @@ def build_mp4(
                 str(mp4_path),
             ]
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return durations
 
 
 def ensure_playlist_and_add_video(
@@ -479,13 +632,27 @@ def main() -> int:
     reports_dir = repo_root / "reports"
     payload = json.loads((reports_dir / "short_payload.json").read_text(encoding="utf-8"))
 
+    if payload.get("skip_short_upload"):
+        print(f"[Skip] {payload.get('skip_reason', 'skip_short_upload=true')}")
+        return 0
+
     wav_path = reports_dir / "latest_short_audio.wav"
     mp4_path = reports_dir / "latest_nfl_weather_short.mp4"
 
     scene_paths = render_scenes(payload, reports_dir)
+    segments = payload.get("narration_segments") or [payload.get("narration", "")]
     has_tts = False if args.dry_run_video else maybe_synthesize_tts(payload["narration"], wav_path)
-    build_mp4(scene_paths, wav_path if has_tts else None, mp4_path, default_duration=20.0)
-    print(f"[OK] Rendered 1080x1920 vertical Short: {mp4_path} ({mp4_path.stat().st_size:,} bytes)")
+    durations = build_mp4(
+        scene_paths,
+        segments,
+        wav_path if has_tts else None,
+        mp4_path,
+        default_duration=20.0,
+    )
+    print(
+        f"[OK] Rendered 1080x1920 vertical Short: {mp4_path} "
+        f"({mp4_path.stat().st_size:,} bytes, scene_durations={durations})"
+    )
 
     if not args.dry_run_video:
         maybe_upload_youtube(mp4_path, payload)
