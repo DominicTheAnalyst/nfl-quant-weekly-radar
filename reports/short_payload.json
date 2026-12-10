@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-10 01:07 UTC",
+  "generated_at": "2026-12-10 03:16 UTC",
   "headline": "NFL STADIUM WIND & EV RADAR",
   "subhead": "2021-2025 Calibrated (-0.32 pts/mph >12 mph | 62.65% >=15 mph Under)",
   "narration": "Here are the top three NFL stadium weather adjustments on our quant radar. Number one: NYG @ SEA at Lumen Field, projecting 15 mile per hour wind for a -0.96 point total adjustment. Number two: PIT @ JAX at 7 miles per hour. Run the full 6-tab FanDuel, DraftKings, and Pinnacle Excel calculator from the link in the description.",
@@ -19,7 +19,7 @@
       "gameday": "2026-12-14",
       "venue": "EverBank Stadium",
       "wind_mph": 7.0,
-      "temp_f": 63,
+      "temp_f": 62,
       "forecast": "Rain Likely",
       "wind_adj_pts": -0.0,
       "signal": "NEUTRAL OUTDOOR"
@@ -28,19 +28,19 @@
       "matchup": "ATL @ CLE",
       "gameday": "2026-12-13",
       "venue": "Huntington Bank Field",
-      "wind_mph": 6.0,
-      "temp_f": 42,
+      "wind_mph": 5.0,
+      "temp_f": 41,
       "forecast": "Mostly Cloudy",
       "wind_adj_pts": -0.0,
       "signal": "NEUTRAL OUTDOOR"
     },
     {
-      "matchup": "CHI @ MIA",
+      "matchup": "BUF @ GB",
       "gameday": "2026-12-13",
-      "venue": "Hard Rock Stadium",
+      "venue": "Lambeau Field",
       "wind_mph": 5.0,
-      "temp_f": 80,
-      "forecast": "Clear",
+      "temp_f": 35,
+      "forecast": "Partly Cloudy",
       "wind_adj_pts": -0.0,
       "signal": "NEUTRAL OUTDOOR"
     }
