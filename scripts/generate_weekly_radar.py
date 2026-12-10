@@ -99,7 +99,7 @@ OUTDOOR_STADIUMS = {
 
 VERIFIED_BASE_NUMBERS = {0.0, 6.0, 12.0, 15.0, 62.65, 62.7, 63.0, 1184.0}
 CHANNEL_CTA_BEAT = (
-    "Want live FanDuel, DraftKings, and sharp Pinnacle edges in a six-tab Excel sheet? "
+    "Want live FanDuel, DraftKings, and sharp Pinnacle edges in a six-tab Excel model? "
     "Tap the tool link on my Dominic The Analyst channel page."
 )
 
@@ -274,9 +274,14 @@ def _describe_beat_game(idx: int, g: dict) -> str:
         )
     if not g.get("is_indoor") and temp_f <= 38:
         rest_note = f" with a {abs(rest_diff)}-day rest gap" if abs(rest_diff) >= 2 else ""
+        if idx == 1:
+            return (
+                f"Meanwhile, {matchup} at {venue} is a classic cold myth at "
+                f"{temp_f} degrees with {wind_mph:.0f} mile-per-hour wind{rest_note}, zero weather penalty."
+            )
         return (
-            f"{'Meanwhile, ' if idx == 1 else 'And '}{matchup} at {venue} is a classic cold myth at "
-            f"{temp_f} degrees with {wind_mph:.0f} mile-per-hour wind{rest_note}, zero weather penalty."
+            f"And don't let the {temp_f}-degree forecast fool you on {matchup} at {venue}: "
+            f"calm {wind_mph:.0f} mile-per-hour air{rest_note} means no weather discount."
         )
     if g.get("is_indoor"):
         return (
@@ -381,7 +386,7 @@ def maybe_gemini_script(top_games: list[dict], fallback_segments: list[str]) -> 
         "- Beat 1: Scroll-stopping analytical hook + Game 1 (vary phrasing naturally).\n"
         "- Beat 2: Game 2 (contrast high wind vs. cold-myth trap or Vegas total).\n"
         "- Beat 3: Game 3 (highlight wind, cold myth, divisional matchup, or rest-day mismatch if notable).\n"
-        "- Beat 4: Mention the 6-tab Excel sheet for FanDuel, DraftKings, and Pinnacle and direct viewers "
+        "- Beat 4: Mention the 6-tab Excel model for FanDuel, DraftKings, and Pinnacle and direct viewers "
         "to tap the tool link on the Dominic The Analyst channel page.\n"
         "- NEVER use raw 2-3 letter tickers (always use full team nicknames from matchup_nicknames).\n"
         "- Say 'one full point' instead of '1.0 points', and avoid robotic 'negative X.XX point adjustment'.\n"
@@ -389,21 +394,24 @@ def maybe_gemini_script(top_games: list[dict], fallback_segments: list[str]) -> 
         "constants: 1184 games, 62.7% (or 63%) Under rate at 15+ mph wind, 12 mph wind threshold, 6-tab Excel.\n"
         f"Verified top 3 games JSON: {json.dumps(fact_games)}"
     )
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-3.8-flash:generateContent?key={api_key}"
-    )
-    body = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7},
-    }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
-        method="POST",
-    )
-    try:
+    payload_bytes = json.dumps(
+        {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7},
+        }
+    ).encode("utf-8")
+
+    def _call_model(model_name: str) -> list[str] | None:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model_name}:generateContent?key={api_key}"
+        )
+        req = urllib.request.Request(
+            url,
+            data=payload_bytes,
+            headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+            method="POST",
+        )
         with urllib.request.urlopen(req, timeout=25) as resp:
             resp_json = json.loads(resp.read().decode("utf-8"))
         raw_text = resp_json["candidates"][0]["content"]["parts"][0]["text"].strip()
@@ -411,10 +419,36 @@ def maybe_gemini_script(top_games: list[dict], fallback_segments: list[str]) -> 
         segments = parsed.get("narration_segments")
         ok, reason = verify_narration_segments(segments, top_games)
         if ok:
-            return [s.strip() for s in segments], "gemini"
-        print(f"[Warn] Gemini script rejected ({reason}); using deterministic fallback.")
+            return [s.strip() for s in segments]
+        print(f"[Warn] {model_name} script rejected ({reason}).")
+        return None
+
+    # Primary: gemini-3.8-flash (retry once after 3s on HTTP 429/503)
+    for attempt in range(2):
+        try:
+            segs = _call_model("gemini-3.8-flash")
+            if segs:
+                return segs, "gemini-3.8-flash"
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code in (429, 503) and attempt == 0:
+                print(f"[Warn] gemini-3.8-flash HTTP {exc.code}; retrying once in 3s...")
+                time.sleep(3)
+                continue
+            print(f"[Warn] gemini-3.8-flash failed (HTTP Error {exc.code}: {exc.reason}).")
+            break
+        except Exception as exc:
+            print(f"[Warn] gemini-3.8-flash failed ({exc}).")
+            break
+
+    # Secondary: gemini-2.5-flash (same zero-hallucination verification gate)
+    try:
+        segs = _call_model("gemini-2.5-flash")
+        if segs:
+            return segs, "gemini-2.5-flash"
     except Exception as exc:
-        print(f"[Warn] Gemini script failed ({exc}); using deterministic fallback.")
+        print(f"[Warn] gemini-2.5-flash failed ({exc}); using deterministic fallback.")
+
     return fallback_segments, "fallback"
 
 
