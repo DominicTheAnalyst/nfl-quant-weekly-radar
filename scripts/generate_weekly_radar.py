@@ -33,6 +33,85 @@ USER_AGENT = (
 )
 NWS_USER_AGENT = "DominicTheAnalyst-NFLWeatherRadar/2.1 (dominictheanalyst@gmail.com)"
 
+NFL_TEAM_NAMES = {
+    "ARI": "Cardinals",
+    "ATL": "Falcons",
+    "BAL": "Ravens",
+    "BUF": "Bills",
+    "CAR": "Panthers",
+    "CHI": "Bears",
+    "CIN": "Bengals",
+    "CLE": "Browns",
+    "DAL": "Cowboys",
+    "DEN": "Broncos",
+    "DET": "Lions",
+    "GB": "Packers",
+    "HOU": "Texans",
+    "IND": "Colts",
+    "JAX": "Jaguars",
+    "KC": "Chiefs",
+    "LA": "Rams",
+    "LAR": "Rams",
+    "LAC": "Chargers",
+    "LV": "Raiders",
+    "MIA": "Dolphins",
+    "MIN": "Vikings",
+    "NE": "Patriots",
+    "NO": "Saints",
+    "NYG": "Giants",
+    "NYJ": "Jets",
+    "PHI": "Eagles",
+    "PIT": "Steelers",
+    "SEA": "Seahawks",
+    "SF": "49ers",
+    "TB": "Buccaneers",
+    "TEN": "Titans",
+    "WAS": "Commanders",
+    "WSH": "Commanders",
+}
+
+
+def team_nickname(abbr: str) -> str:
+    return NFL_TEAM_NAMES.get(abbr.strip().upper(), abbr.strip().upper())
+
+
+def _describe_top_game(rank_label: str, g: dict) -> str:
+    matchup = g["matchup_spoken"]
+    venue = g["venue"]
+    wind_mph = g["wind_mph"]
+    temp_f = g["temp_f"]
+    adj = g["wind_adj_pts"]
+    if g.get("is_indoor"):
+        return f"{rank_label}, {matchup} indoors at {venue} with a neutral weather baseline."
+    if adj < 0:
+        return (
+            f"{rank_label}, {matchup} at {venue}, projecting {wind_mph:.0f} mile-per-hour wind "
+            f"and {temp_f} degrees, shaving {abs(adj):.1f} points off the projected total."
+        )
+    if temp_f <= 38:
+        return (
+            f"{rank_label}, {matchup} at {venue} under a cold kickoff watch at {temp_f} degrees "
+            f"with {wind_mph:.0f} mile-per-hour wind."
+        )
+    return (
+        f"{rank_label}, {matchup} at {venue} with {wind_mph:.0f} mile-per-hour wind "
+        f"at {temp_f} degrees."
+    )
+
+
+def build_narration(top_games: list[dict]) -> str:
+    parts = []
+    if len(top_games) >= 1:
+        parts.append(_describe_top_game("Top weather alert", top_games[0]))
+    if len(top_games) >= 2:
+        parts.append(_describe_top_game("Second on the radar", top_games[1]))
+    if len(top_games) >= 3:
+        parts.append(_describe_top_game("Third", top_games[2]))
+    parts.append(
+        "Run the full six-tab FanDuel, DraftKings, and Pinnacle Excel engine from the link on my Dominic The Analyst channel page."
+    )
+    return " ".join(parts)
+
 # Outdoor NFL Stadium coordinates (domes/closed roofs omitted from wind total penalty)
 OUTDOOR_STADIUMS = {
     "BUF": ("Highmark Stadium", 42.7738, -78.7870),
@@ -168,6 +247,7 @@ def main() -> int:
         matchup = f"{away} @ {home}"
         if home in OUTDOOR_STADIUMS:
             venue, lat, lon = OUTDOOR_STADIUMS[home]
+            is_indoor = False
             if args.offline_demo:
                 demo_winds = [19.0, 17.0, 15.0, 13.0, 11.0]
                 wind_mph = demo_winds[idx % len(demo_winds)]
@@ -176,22 +256,31 @@ def main() -> int:
                 wind_mph, temp_f, cond = fetch_nws_wind(lat, lon)
             excess_wind = max(0.0, wind_mph - 12.0)
             wind_adj_pts = round(-0.3197 * excess_wind, 2)
-            signal = (
-                "HIGH-WIND UNDER WATCH (62.65% Hist.)"
-                if wind_mph >= 15.0
-                else ("MODERATE WIND DRAG" if wind_mph > 12.0 else "NEUTRAL OUTDOOR")
-            )
+            wind_adj_pts = 0.0 if abs(wind_adj_pts) < 0.005 else wind_adj_pts
+            if wind_mph >= 15.0:
+                signal = "HIGH-WIND UNDER WATCH (62.65% Hist.)"
+            elif wind_mph > 12.0:
+                signal = "MODERATE WIND DRAG"
+            elif temp_f <= 38:
+                signal = "COLD KICKOFF WATCH"
+            else:
+                signal = "NEUTRAL OUTDOOR"
         else:
             venue = f"{home} Dome / Controlled Roof"
+            is_indoor = True
             wind_mph, temp_f, cond = 0.0, 70, "Indoor / Dome"
             wind_adj_pts = 0.0
             signal = "INDOOR / PASS-FRIENDLY"
 
         evaluated.append(
             {
+                "away_team": away,
+                "home_team": home,
                 "matchup": matchup,
+                "matchup_spoken": f"{team_nickname(away)} at {team_nickname(home)}",
                 "gameday": g.get("gameday", "Upcoming"),
                 "venue": venue,
+                "is_indoor": is_indoor,
                 "wind_mph": wind_mph,
                 "temp_f": temp_f,
                 "forecast": cond,
@@ -200,7 +289,14 @@ def main() -> int:
             }
         )
 
-    evaluated.sort(key=lambda r: (r["wind_adj_pts"], -r["wind_mph"]))
+    evaluated.sort(
+        key=lambda r: (
+            r["wind_adj_pts"],
+            -int(r["wind_mph"] >= 12),
+            r["temp_f"],
+            -r["wind_mph"],
+        )
+    )
     brief = maybe_gemini_summary(evaluated)
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
@@ -209,7 +305,7 @@ def main() -> int:
         "| :--- | :--- | :--- | ---: | :--- |",
     ]
     for r in evaluated:
-        wx = "Dome (70F)" if r["wind_mph"] == 0 else f"{r['wind_mph']:.0f} mph, {r['temp_f']}F ({r['forecast']})"
+        wx = "Dome (70F)" if r["is_indoor"] else f"{r['wind_mph']:.0f} mph, {r['temp_f']}F ({r['forecast']})"
         table_lines.append(
             f"| **{r['matchup']}** | {r['venue']} | {wx} | `{r['wind_adj_pts']:+.2f} pts` | {r['signal']} |"
         )
@@ -271,13 +367,7 @@ Generate your own 6-tab formula-driven Excel (.xlsx) model comparing FanDuel, Dr
         "generated_at": stamp,
         "headline": "NFL STADIUM WIND & EV RADAR",
         "subhead": "2021-2025 Calibrated (-0.32 pts/mph >12 mph | 62.65% >=15 mph Under)",
-        "narration": (
-            f"Here are the top three NFL stadium weather adjustments on our quant radar. "
-            f"Number one: {evaluated[0]['matchup']} at {evaluated[0]['venue']}, projecting "
-            f"{evaluated[0]['wind_mph']:.0f} mile per hour wind for a {evaluated[0]['wind_adj_pts']:+.2f} point total adjustment. "
-            f"Number two: {evaluated[1]['matchup']} at {evaluated[1]['wind_mph']:.0f} miles per hour. "
-            f"Run the full 6-tab FanDuel, DraftKings, and Pinnacle Excel calculator from the link in the description."
-        ),
+        "narration": build_narration(evaluated[:3]),
         "top_games": evaluated[:4],
         "cta_url": "apify.com/dominic_the_analyst/nfl-odds-prop-sgp-calculator",
     }

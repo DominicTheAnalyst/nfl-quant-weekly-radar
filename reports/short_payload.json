@@ -1,13 +1,17 @@
 {
-  "generated_at": "2026-12-10 03:16 UTC",
+  "generated_at": "2026-12-10 03:54 UTC",
   "headline": "NFL STADIUM WIND & EV RADAR",
   "subhead": "2021-2025 Calibrated (-0.32 pts/mph >12 mph | 62.65% >=15 mph Under)",
-  "narration": "Here are the top three NFL stadium weather adjustments on our quant radar. Number one: NYG @ SEA at Lumen Field, projecting 15 mile per hour wind for a -0.96 point total adjustment. Number two: PIT @ JAX at 7 miles per hour. Run the full 6-tab FanDuel, DraftKings, and Pinnacle Excel calculator from the link in the description.",
+  "narration": "Top weather alert, Giants at Seahawks at Lumen Field, projecting 15 mile-per-hour wind and 55 degrees, shaving 1.0 points off the projected total. Second on the radar, Bills at Packers at Lambeau Field under a cold kickoff watch at 35 degrees with 5 mile-per-hour wind. Third, Vikings at Patriots at Gillette Stadium under a cold kickoff watch at 35 degrees with 2 mile-per-hour wind. Run the full six-tab FanDuel, DraftKings, and Pinnacle Excel engine from the link on my Dominic The Analyst channel page.",
   "top_games": [
     {
+      "away_team": "NYG",
+      "home_team": "SEA",
       "matchup": "NYG @ SEA",
+      "matchup_spoken": "Giants at Seahawks",
       "gameday": "2026-12-13",
       "venue": "Lumen Field",
+      "is_indoor": false,
       "wind_mph": 15.0,
       "temp_f": 55,
       "forecast": "Chance Light Rain",
@@ -15,33 +19,45 @@
       "signal": "HIGH-WIND UNDER WATCH (62.65% Hist.)"
     },
     {
-      "matchup": "PIT @ JAX",
-      "gameday": "2026-12-14",
-      "venue": "EverBank Stadium",
-      "wind_mph": 7.0,
-      "temp_f": 62,
-      "forecast": "Rain Likely",
-      "wind_adj_pts": -0.0,
-      "signal": "NEUTRAL OUTDOOR"
-    },
-    {
-      "matchup": "ATL @ CLE",
-      "gameday": "2026-12-13",
-      "venue": "Huntington Bank Field",
-      "wind_mph": 5.0,
-      "temp_f": 41,
-      "forecast": "Mostly Cloudy",
-      "wind_adj_pts": -0.0,
-      "signal": "NEUTRAL OUTDOOR"
-    },
-    {
+      "away_team": "BUF",
+      "home_team": "GB",
       "matchup": "BUF @ GB",
+      "matchup_spoken": "Bills at Packers",
       "gameday": "2026-12-13",
       "venue": "Lambeau Field",
+      "is_indoor": false,
       "wind_mph": 5.0,
       "temp_f": 35,
       "forecast": "Partly Cloudy",
-      "wind_adj_pts": -0.0,
+      "wind_adj_pts": 0.0,
+      "signal": "COLD KICKOFF WATCH"
+    },
+    {
+      "away_team": "MIN",
+      "home_team": "NE",
+      "matchup": "MIN @ NE",
+      "matchup_spoken": "Vikings at Patriots",
+      "gameday": "2026-12-10",
+      "venue": "Gillette Stadium",
+      "is_indoor": false,
+      "wind_mph": 2.0,
+      "temp_f": 35,
+      "forecast": "Clear",
+      "wind_adj_pts": 0.0,
+      "signal": "COLD KICKOFF WATCH"
+    },
+    {
+      "away_team": "DEN",
+      "home_team": "NYJ",
+      "matchup": "DEN @ NYJ",
+      "matchup_spoken": "Broncos at Jets",
+      "gameday": "2026-12-13",
+      "venue": "MetLife Stadium",
+      "is_indoor": false,
+      "wind_mph": 1.0,
+      "temp_f": 39,
+      "forecast": "Partly Cloudy",
+      "wind_adj_pts": 0.0,
       "signal": "NEUTRAL OUTDOOR"
     }
   ],

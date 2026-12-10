@@ -13,7 +13,10 @@ import base64
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,6 +26,21 @@ from PIL import Image, ImageDraw, ImageFont
 
 USER_AGENT = "DominicTheAnalyst-ShortsPipeline/2.1"
 PLAYLIST_TITLE = "Applied Quant Lab: NFL Weather & EV"
+SAFE_X_MIN = 76
+SAFE_X_MAX = 920
+SAFE_WIDTH = SAFE_X_MAX - SAFE_X_MIN
+
+
+def _resolve_ffmpeg() -> str:
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin:
+        return ffmpeg_bin
+    try:
+        import imageio_ffmpeg  # type: ignore
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception as exc:
+        raise FileNotFoundError("ffmpeg executable not found on PATH or via imageio_ffmpeg") from exc
 
 
 def load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -30,11 +48,15 @@ def load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFo
         [
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
+            "C:/Windows/Fonts/segoeuib.ttf",
         ]
         if bold
         else [
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+            "C:/Windows/Fonts/segoeui.ttf",
         ]
     )
     for path in candidates:
@@ -43,39 +65,165 @@ def load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFo
     return ImageFont.load_default()
 
 
-def render_frame(payload: dict, out_png: Path) -> None:
+def fit_font(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    max_width: int,
+    start_size: int,
+    min_size: int,
+    bold: bool = False,
+) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    for size in range(start_size, min_size - 1, -1):
+        font = load_font(size, bold=bold)
+        bbox = draw.textbbox((0, 0), text, font=font)
+        if (bbox[2] - bbox[0]) <= max_width:
+            return font
+    return load_font(min_size, bold=bold)
+
+
+def render_scene(
+    payload: dict,
+    out_png: Path,
+    active_card: int | None,
+    cta_highlight: bool,
+    progress: float,
+) -> None:
     img = Image.new("RGB", (1080, 1920), "#0B132B")
     draw = ImageDraw.Draw(img)
 
-    # Top accent bar
-    draw.rectangle([(0, 0), (1080, 26)], fill="#00D4AA")
-    f_badge = load_font(30, bold=True)
-    f_title = load_font(56, bold=True)
-    f_sub = load_font(28, bold=False)
-    f_card_h = load_font(44, bold=True)
-    f_card_b = load_font(32, bold=False)
-    f_cta = load_font(32, bold=True)
+    # Top progress bar across full canvas width
+    draw.rectangle([(0, 0), (1080, 18)], fill="#1C2541")
+    fill_x = max(1, min(1080, int(round(1080 * progress))))
+    draw.rectangle([(0, 0), (fill_x, 18)], fill="#00D4AA")
 
-    draw.text((72, 90), "DOMINIC THE ANALYST  |  NFL QUANT", fill="#00D4AA", font=f_badge)
-    draw.text((72, 150), payload["headline"], fill="#FFFFFF", font=f_title)
-    draw.text((72, 232), "NOAA Hourly Kickoff Wind + 2021-2025 Ridge Model", fill="#A9BCD0", font=f_sub)
+    # Safe-zone header (x = 76..920, y = 90..250)
+    badge_text = "DOMINIC THE ANALYST  |  NFL QUANT"
+    f_badge = fit_font(draw, badge_text, SAFE_WIDTH, 28, 18, bold=True)
+    draw.text((SAFE_X_MIN, 90), badge_text, fill="#00D4AA", font=f_badge)
 
-    y = 330
-    for idx, g in enumerate(payload["top_games"][:4], start=1):
-        draw.rounded_rectangle([(64, y), (1016, y + 290)], radius=24, fill="#1C2541", outline="#3A506B", width=3)
-        badge_color = "#FF6B6B" if g["wind_mph"] >= 15 else ("#FFD166" if g["wind_mph"] > 12 else "#00D4AA")
-        draw.text((104, y + 34), f"#{idx}  {g['matchup']}", fill="#FFFFFF", font=f_card_h)
-        draw.text((740, y + 38), f"{g['wind_adj_pts']:+.2f} pts", fill=badge_color, font=f_card_h)
-        wx_str = "Indoor / Dome" if g["wind_mph"] == 0 else f"{g['wind_mph']:.0f} mph Wind  |  {g['temp_f']}F"
-        draw.text((104, y + 112), f"{g['venue']}", fill="#D8E2DC", font=f_card_b)
-        draw.text((104, y + 166), wx_str, fill="#A9BCD0", font=f_card_b)
-        draw.text((104, y + 220), g["signal"], fill=badge_color, font=f_sub)
-        y += 326
+    headline = payload["headline"]
+    f_title = fit_font(draw, headline, SAFE_WIDTH, 52, 28, bold=True)
+    draw.text((SAFE_X_MIN, 134), headline, fill="#FFFFFF", font=f_title)
 
-    draw.rounded_rectangle([(64, 1670), (1016, 1835)], radius=22, fill="#00D4AA")
-    draw.text((96, 1702), "6-TAB EXCEL (.XLSX) + 3-BOOK SGP ENGINE:", fill="#0B132B", font=f_sub)
-    draw.text((96, 1752), payload["cta_url"], fill="#0B132B", font=f_cta)
+    sub_text = "NOAA Hourly Kickoff Wind + 2021-2025 Ridge Model"
+    f_sub_hdr = fit_font(draw, sub_text, SAFE_WIDTH, 26, 16, bold=False)
+    draw.text((SAFE_X_MIN, 200), sub_text, fill="#A9BCD0", font=f_sub_hdr)
+
+    draw.line([(SAFE_X_MIN, 246), (SAFE_X_MAX, 246)], fill="#243456", width=2)
+
+    # 4 matchup cards inside safe zone (x = 76..920, y = 266..1314)
+    inner_left = SAFE_X_MIN + 28
+    inner_right = SAFE_X_MAX - 28
+    inner_width = inner_right - inner_left  # 788 px
+
+    y = 266
+    for idx_0, g in enumerate(payload["top_games"][:4]):
+        idx = idx_0 + 1
+        is_active = active_card == idx_0
+        is_dimmed = active_card is not None and active_card != idx_0
+
+        if is_active:
+            card_fill, card_outline, outline_w = "#223154", "#00D4AA", 5
+            title_color, venue_color, wx_color = "#FFFFFF", "#E6EEF8", "#C4D4E6"
+        elif is_dimmed:
+            card_fill, card_outline, outline_w = "#111930", "#222E4A", 2
+            title_color, venue_color, wx_color = "#7A8AA6", "#5C6D8A", "#5C6D8A"
+        else:
+            card_fill, card_outline, outline_w = "#1C2541", "#3A506B", 3
+            title_color, venue_color, wx_color = "#FFFFFF", "#D8E2DC", "#A9BCD0"
+
+        if is_dimmed:
+            badge_color = "#4E627A"
+        elif g["wind_mph"] >= 15:
+            badge_color = "#FF6B6B"
+        elif g["wind_mph"] > 12:
+            badge_color = "#FFD166"
+        elif g.get("signal") == "COLD KICKOFF WATCH":
+            badge_color = "#5BC0EB"
+        else:
+            badge_color = "#00D4AA"
+
+        draw.rounded_rectangle(
+            [(SAFE_X_MIN, y), (SAFE_X_MAX, y + 244)],
+            radius=22,
+            fill=card_fill,
+            outline=card_outline,
+            width=outline_w,
+        )
+
+        matchup_label = f"#{idx}  {g['matchup']}"
+        delta_label = f"{g['wind_adj_pts']:+.2f} pts"
+        f_matchup = fit_font(draw, matchup_label, 480, 40, 24, bold=True)
+        f_delta = fit_font(draw, delta_label, 270, 38, 22, bold=True)
+        draw.text((inner_left, y + 24), matchup_label, fill=title_color, font=f_matchup)
+        delta_bbox = draw.textbbox((0, 0), delta_label, font=f_delta)
+        delta_w = delta_bbox[2] - delta_bbox[0]
+        draw.text((inner_right - delta_w, y + 26), delta_label, fill=badge_color, font=f_delta)
+
+        venue_text = str(g["venue"])
+        f_venue = fit_font(draw, venue_text, inner_width, 28, 18, bold=False)
+        draw.text((inner_left, y + 86), venue_text, fill=venue_color, font=f_venue)
+
+        if g.get("is_indoor"):
+            wx_str = "Indoor / Controlled Roof"
+        else:
+            wx_str = f"{g['wind_mph']:.0f} mph Wind  |  {g['temp_f']}F  |  {g.get('forecast', '')}"
+        f_wx = fit_font(draw, wx_str, inner_width, 26, 16, bold=False)
+        draw.text((inner_left, y + 132), wx_str, fill=wx_color, font=f_wx)
+
+        sig_text = str(g["signal"])
+        f_sig = fit_font(draw, sig_text, inner_width, 24, 16, bold=True)
+        draw.text((inner_left, y + 182), sig_text, fill=badge_color, font=f_sig)
+        y += 268
+
+    # Emerald CTA Banner inside safe zone (x = 76..920, y = 1344..1510)
+    cta_fill = "#00F5C4" if cta_highlight else "#00D4AA"
+    cta_outline = "#FFFFFF" if cta_highlight else "#00D4AA"
+    cta_outline_w = 5 if cta_highlight else 2
+    draw.rounded_rectangle(
+        [(SAFE_X_MIN, 1344), (SAFE_X_MAX, 1510)],
+        radius=22,
+        fill=cta_fill,
+        outline=cta_outline,
+        width=cta_outline_w,
+    )
+
+    cta_line1 = "6-TAB EXCEL (.XLSX) + 3-BOOK SGP ENGINE"
+    cta_line2 = "Link on @dominictheanalyst  •  apify.com/dominic_the_analyst"
+    f_cta1 = fit_font(draw, cta_line1, inner_width, 28, 18, bold=True)
+    f_cta2 = fit_font(draw, cta_line2, inner_width, 26, 16, bold=True)
+
+    center_x = (SAFE_X_MIN + SAFE_X_MAX) // 2
+    b1 = draw.textbbox((0, 0), cta_line1, font=f_cta1)
+    b2 = draw.textbbox((0, 0), cta_line2, font=f_cta2)
+    draw.text((center_x - (b1[2] - b1[0]) // 2, 1378), cta_line1, fill="#0B132B", font=f_cta1)
+    draw.text((center_x - (b2[2] - b2[0]) // 2, 1432), cta_line2, fill="#0B132B", font=f_cta2)
+
     img.save(out_png)
+
+
+def render_scenes(payload: dict, reports_dir: Path) -> list[Path]:
+    specs = [
+        (0, False, 0.20),
+        (1, False, 0.40),
+        (2, False, 0.60),
+        (None, False, 0.80),
+        (None, True, 1.00),
+    ]
+    paths: list[Path] = []
+    for i, (active_card, cta_hl, prog) in enumerate(specs, start=1):
+        out_png = reports_dir / f"scene_{i}.png"
+        render_scene(payload, out_png, active_card=active_card, cta_highlight=cta_hl, progress=prog)
+        paths.append(out_png)
+    shutil.copyfile(paths[0], reports_dir / "latest_short_frame.png")
+    return paths
+
+
+def get_wav_duration(wav_path: Path) -> float:
+    with wave.open(str(wav_path), "rb") as wf:
+        frames = wf.getnframes()
+        rate = wf.getframerate()
+    return frames / float(rate) if rate else 20.0
 
 
 def maybe_synthesize_tts(narration: str, wav_path: Path) -> bool:
@@ -117,28 +265,54 @@ def maybe_synthesize_tts(narration: str, wav_path: Path) -> bool:
         return False
 
 
-def build_mp4(png_path: Path, wav_path: Path | None, mp4_path: Path, duration_sec: int = 18) -> None:
-    if wav_path and wav_path.exists():
-        cmd = [
-            "ffmpeg", "-y",
-            "-loop", "1", "-i", str(png_path),
-            "-i", str(wav_path),
-            "-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "128k",
-            "-shortest", "-movflags", "+faststart",
-            str(mp4_path),
-        ]
-    else:
-        cmd = [
-            "ffmpeg", "-y",
-            "-loop", "1", "-i", str(png_path),
-            "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-            "-t", str(duration_sec),
-            "-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-shortest", "-movflags", "+faststart",
-            str(mp4_path),
-        ]
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def build_mp4(
+    scene_paths: list[Path],
+    wav_path: Path | None,
+    mp4_path: Path,
+    default_duration: float = 20.0,
+) -> None:
+    ffmpeg_bin = _resolve_ffmpeg()
+    has_audio = bool(wav_path and wav_path.exists())
+    total_dur = get_wav_duration(wav_path) if has_audio and wav_path else default_duration
+    weights = [0.24, 0.22, 0.20, 0.14, 0.20]
+    durations = [round(total_dur * w, 3) for w in weights]
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        concat_path = Path(tmpdir) / "scenes.txt"
+        lines: list[str] = []
+        for path, dur in zip(scene_paths, durations):
+            escaped = str(path.resolve()).replace("\\", "/").replace("'", "'\\''")
+            lines.append(f"file '{escaped}'")
+            lines.append(f"duration {dur:.3f}")
+        last_escaped = str(scene_paths[-1].resolve()).replace("\\", "/").replace("'", "'\\''")
+        lines.append(f"file '{last_escaped}'")
+        concat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        if has_audio and wav_path:
+            cmd = [
+                ffmpeg_bin, "-y",
+                "-f", "concat", "-safe", "0", "-i", str(concat_path),
+                "-i", str(wav_path),
+                "-vf", "fps=30,format=yuv420p",
+                "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+                "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+                "-shortest", "-movflags", "+faststart",
+                str(mp4_path),
+            ]
+        else:
+            cmd = [
+                ffmpeg_bin, "-y",
+                "-f", "concat", "-safe", "0", "-i", str(concat_path),
+                "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+                "-t", f"{total_dur:.3f}",
+                "-vf", "fps=30,format=yuv420p",
+                "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+                "-shortest", "-movflags", "+faststart",
+                str(mp4_path),
+            ]
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def ensure_playlist_and_add_video(
@@ -194,6 +368,7 @@ def ensure_playlist_and_add_video(
                 created = json.loads(resp.read().decode("utf-8"))
             playlist_id = created["id"]
             print(f"[Created YouTube Playlist] {playlist_title} (id={playlist_id})")
+            time.sleep(3)
 
         insert_body = {
             "snippet": {
@@ -304,13 +479,12 @@ def main() -> int:
     reports_dir = repo_root / "reports"
     payload = json.loads((reports_dir / "short_payload.json").read_text(encoding="utf-8"))
 
-    png_path = reports_dir / "latest_short_frame.png"
     wav_path = reports_dir / "latest_short_audio.wav"
     mp4_path = reports_dir / "latest_nfl_weather_short.mp4"
 
-    render_frame(payload, png_path)
+    scene_paths = render_scenes(payload, reports_dir)
     has_tts = False if args.dry_run_video else maybe_synthesize_tts(payload["narration"], wav_path)
-    build_mp4(png_path, wav_path if has_tts else None, mp4_path, duration_sec=6 if args.dry_run_video else 24)
+    build_mp4(scene_paths, wav_path if has_tts else None, mp4_path, default_duration=20.0)
     print(f"[OK] Rendered 1080x1920 vertical Short: {mp4_path} ({mp4_path.stat().st_size:,} bytes)")
 
     if not args.dry_run_video:
