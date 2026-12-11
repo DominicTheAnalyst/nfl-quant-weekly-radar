@@ -158,6 +158,16 @@ class TestSpotlightAndThrottling(unittest.TestCase):
             self.assertEqual(ledger["entries"][0]["game_id"], "2026_14_BUF_GB")
             self.assertEqual(len(ledger["entries"][0]["singles"]), 5)
 
+            # Verify run_engine automatically wrote data/line_snapshots/index.json
+            idx_path = data_dir / "line_snapshots" / "index.json"
+            self.assertTrue(idx_path.exists())
+            idx_doc = json.loads(idx_path.read_text(encoding="utf-8"))
+            self.assertEqual(idx_doc["snapshot_count"], 1)
+            self.assertEqual(idx_doc["games"][0]["game_id"], "2026_14_BUF_GB")
+            self.assertEqual(idx_doc["games"][0]["slot_label"], "SNF")
+            self.assertEqual(idx_doc["games"][0]["latest_checkpoint"], "lock")
+            self.assertEqual(idx_doc["games"][0]["quote_count"], len(quotes))
+
             short_payload = json.loads((tmp_root / "reports" / "primetime_short_payload.json").read_text(encoding="utf-8"))
             self.assertFalse(short_payload["skip_short_upload"])
             self.assertEqual(short_payload["game_id"], "2026_14_BUF_GB")
@@ -685,6 +695,59 @@ class TestMultiSnapshotAndCopula(unittest.TestCase):
         picked_ids = [c["pick_id"] for c in picked]
         self.assertNotIn("qb_kneel", picked_ids)
         self.assertEqual(picked_ids, ["t1", "td_19.5"])
+
+    def test_single_book_pluralization_and_snapshots_index_excludes_self(self):
+        cal = json.loads((REPO_ROOT / "data" / "live_calibration.json").read_text(encoding="utf-8"))
+        game = {"game_id": "2026_14_MIN_NE", "season": "2026", "week": "14", "away_team": "MIN", "home_team": "NE"}
+        history = {
+            "player_games": {
+                "justin jefferson": [
+                    {"season": 2026, "week": w, "team": "MIN", "opponent": "NE", "position": "WR", "passing_yards": 0.0, "rushing_yards": 0.0, "receiving_yards": 85.0, "receptions": 6.0, "targets": 9.0, "carries": 0.0, "attempts": 0.0, "target_share": 0.28}
+                    for w in range(9, 14)
+                ]
+            },
+            "player_snaps": {"justin jefferson": [0.92] * 5},
+            "team_qb1": {},
+            "team_l1_qb": {},
+            "ftn_usage": {},
+            "def_tiers": {"pass": {"NE": "Mid-12"}, "rush": {"NE": "Mid-12"}},
+            "pfr_def": {},
+        }
+        wx = {"venue": "Gillette Stadium", "is_indoor": False, "wind_mph": 3.0, "temp_f": 38, "wind_adj_pts": 0.0}
+        inj = {"out_players": {}, "questionable_players": {}, "news_headlines": []}
+        q1 = {
+            "market": "player_reception_yds", "entity": "Justin Jefferson", "side": "Over", "line": 74.5,
+            "books": {"FanDuel": -110}, "book_count": 1, "avg_implied_prob": 0.524,
+            "devig_implied_prob": 0.50, "avg_american_odds": -110, "best_book": "FanDuel", "best_american_odds": -110,
+        }
+        q2 = {**q1, "books": {"FanDuel": -110, "DraftKings": -108}, "book_count": 2}
+        c1 = ppe.score_quote_candidate(q1, game, [], history, wx, inj, [], cal["weights"])
+        c2 = ppe.score_quote_candidate(q2, game, [], history, wx, inj, [], cal["weights"])
+        self.assertIn("(1 book)", c1["price_trend"])
+        self.assertNotIn("(1 books)", c1["price_trend"])
+        self.assertIn("(2 books)", c2["price_trend"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            snaps = Path(tmp) / "line_snapshots"
+            snaps.mkdir(parents=True, exist_ok=True)
+            (snaps / "2026_14_MIN_NE.json").write_text(
+                json.dumps({
+                    "game_id": "2026_14_MIN_NE", "season": 2026, "week": 14,
+                    "away_team": "MIN", "home_team": "NE",
+                    "kickoff_utc": "2026-12-11T01:15:00+00:00",
+                    "spotlight_reason": "Thursday Night Football",
+                    "snapshots": [{"checkpoint": "open", "captured_at_utc": "2026-12-10T16:16:27+00:00", "quote_count": 468, "quotes": []}],
+                }),
+                encoding="utf-8",
+            )
+            manifest1 = ppe.write_snapshots_index(snaps, stamp_utc="2026-12-11T10:00:00+00:00")
+            manifest2 = ppe.write_snapshots_index(snaps, stamp_utc="2026-12-11T10:05:00+00:00")
+            self.assertEqual(manifest1["snapshot_count"], 1)
+            self.assertEqual(manifest2["snapshot_count"], 1)  # Excludes index.json itself!
+            self.assertEqual(manifest2["games"][0]["file"], "2026_14_MIN_NE.json")
+            self.assertEqual(manifest2["games"][0]["slot_label"], "TNF")
+            self.assertEqual(manifest2["games"][0]["latest_checkpoint"], "open")
+            self.assertEqual(manifest2["games"][0]["quote_count"], 468)
 
 
 class TestNarrationGateGradingCalibrationAndRender(unittest.TestCase):

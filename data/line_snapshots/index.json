@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0",
+  "generated_at_utc": "2026-12-11T16:07:47.822748+00:00",
+  "snapshot_count": 1,
+  "games": [
+    {
+      "game_id": "2026_14_MIN_NE",
+      "file": "2026_14_MIN_NE.json",
+      "season": 2026,
+      "week": 14,
+      "away_team": "MIN",
+      "home_team": "NE",
+      "kickoff_utc": "2026-12-11T01:15:00+00:00",
+      "spotlight_reason": "Thursday Night Football",
+      "slot_label": "TNF",
+      "latest_checkpoint": "open",
+      "latest_captured_at_utc": "2026-12-10T16:16:27.794123+00:00",
+      "snapshot_count": 1,
+      "quote_count": 468,
+      "checkpoints": [
+        "open"
+      ]
+    }
+  ]
+}

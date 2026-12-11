@@ -1740,10 +1740,12 @@ def score_quote_candidate(
     else:
         pick_label = f"{entity} {side} {line:g} {MARKET_LABELS.get(market, market)}"
 
+    bc = int(quote.get("book_count", len(quote.get("books", {}))))
+    book_word = "book" if bc == 1 else "books"
     trend_str = (
         f"Open {format_american(open_odds)} -> Now {format_american(quote['avg_american_odds'])}"
         if hist_points
-        else f"Live {format_american(quote['avg_american_odds'])} ({quote['book_count']} books)"
+        else f"Live {format_american(quote['avg_american_odds'])} ({bc} {book_word})"
     )
 
     cand = {
@@ -2464,6 +2466,51 @@ def _demo_quotes_for_game(game: dict) -> list[dict]:
     ]
 
 
+def write_snapshots_index(snaps_dir: Path, stamp_utc: str | None = None) -> dict:
+    """Write lightweight data/line_snapshots/index.json manifest for zero-rate-limit discovery."""
+    snaps_dir.mkdir(parents=True, exist_ok=True)
+    games: list[dict] = []
+    for p in sorted(snaps_dir.glob("*.json")):
+        if p.name == "index.json":
+            continue
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(doc, dict):
+            continue
+        snapshots = doc.get("snapshots") if isinstance(doc.get("snapshots"), list) else []
+        latest = snapshots[-1] if snapshots else {}
+        reason = str(doc.get("spotlight_reason") or "")
+        games.append(
+            {
+                "game_id": str(doc.get("game_id") or p.stem),
+                "file": p.name,
+                "season": _safe_int(doc.get("season"), 0) or 0,
+                "week": _safe_int(doc.get("week"), 0) or 0,
+                "away_team": _canonical_abbr(str(doc.get("away_team") or "")),
+                "home_team": _canonical_abbr(str(doc.get("home_team") or "")),
+                "kickoff_utc": str(doc.get("kickoff_utc") or ""),
+                "spotlight_reason": reason,
+                "slot_label": spotlight_slot_label(reason),
+                "latest_checkpoint": str(latest.get("checkpoint") or "") if latest else "",
+                "latest_captured_at_utc": str(latest.get("captured_at_utc") or "") if latest else "",
+                "snapshot_count": len(snapshots),
+                "quote_count": int(latest.get("quote_count", len(latest.get("quotes", [])))) if latest else 0,
+                "checkpoints": [str(s.get("checkpoint")) for s in snapshots if isinstance(s, dict) and s.get("checkpoint")],
+            }
+        )
+    games.sort(key=lambda item: (item["kickoff_utc"], item["game_id"]))
+    manifest = {
+        "schema_version": "1.0",
+        "generated_at_utc": stamp_utc or datetime.now(timezone.utc).isoformat(),
+        "snapshot_count": len(games),
+        "games": games,
+    }
+    (snaps_dir / "index.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest
+
+
 def append_immutable_ledger_entry(data_dir: Path, entry: dict) -> bool:
     ledger_path = data_dir / "picks_ledger.json"
     if ledger_path.exists():
@@ -2657,6 +2704,7 @@ def run_engine(
         }
         snap_doc["snapshots"].append(snap_record)
         snap_file.write_text(json.dumps(snap_doc, indent=2) + "\n", encoding="utf-8")
+        write_snapshots_index(snaps_dir, stamp_utc=now.isoformat())
         print(f"[OK] Saved {ckpt} snapshot for {gid} ({len(quotes)} quotes, {len(scored)} scored candidates).")
 
         if ckpt == "lock":
