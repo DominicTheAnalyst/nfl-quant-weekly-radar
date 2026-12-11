@@ -584,6 +584,9 @@ def upload_audit_youtube(mp4_path: Path, summary: dict) -> None:
             "description": (
                 "Weekly paper-tracked NFL model audit & Bayesian Brier self-calibration.\n"
                 "Paper-tracked model units for educational analytics.\n\n"
+                "Verified Season Unit Audit & Primetime Props/SGP API (Zero-Key):\n"
+                "https://apify.com/dominic_the_analyst/nfl-player-props-hit-rate-sgp-picks\n\n"
+                "Full-Slate 6-Tab Excel (.xlsx) 3-Book Odds EV & Weather Simulator:\n"
                 "https://apify.com/dominic_the_analyst/nfl-odds-prop-sgp-calculator"
             ),
             "tags": ["NFL betting", "sports betting model", "ROI audit", "Shorts"],

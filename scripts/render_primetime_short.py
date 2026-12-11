@@ -682,7 +682,9 @@ def upload_primetime_youtube(mp4_path: Path, payload: dict) -> str | None:
             "description": (
                 f"Locked pre-kickoff 5 Singles + 40,000-draw Student-t Copula SGP for {matchup}.\n"
                 "Paper-tracked model units for educational analytics.\n\n"
-                "6-Tab Excel (.xlsx) 3-Book Line Shopper & SGP Engine on Apify Store:\n"
+                "Primetime Player Props Hit Rate, FTN Usage & SGP Picks API (Zero-Key + Dark-Mode Bet Card):\n"
+                "https://apify.com/dominic_the_analyst/nfl-player-props-hit-rate-sgp-picks\n\n"
+                "Full-Slate 6-Tab Excel (.xlsx) 3-Book Odds EV & Weather Simulator:\n"
                 "https://apify.com/dominic_the_analyst/nfl-odds-prop-sgp-calculator"
             ),
             "tags": ["NFL betting", "NFL props", "Same Game Parlay", "sports betting model", "Shorts"],
