@@ -1,8 +1,11 @@
+from array import array
 from datetime import datetime, timezone
 import json
+import math
 import sys
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 
 from PIL import Image
@@ -251,6 +254,173 @@ class TestMultiSnapshotAndCopula(unittest.TestCase):
         self.assertLessEqual(parlay["haircut_pct"], 22.0)
         self.assertEqual(parlay["copula_draws"], 40000)
         self.assertEqual(parlay["pricing_label"], "Est. Avg Book SGP")
+
+    def test_zero_target_survivorship_and_40pct_snap_filter(self):
+        # Player A played 5 active games (>=1 snap) but only had targets in 2 of them
+        player_games = {
+            "active zero wr": [
+                {"season": 2026, "week": 9, "team": "MIN", "opponent": "NE", "position": "WR", "passing_yards": 0.0, "rushing_yards": 0.0, "receiving_yards": 45.0, "receptions": 3.0, "targets": 4.0, "carries": 0.0, "attempts": 0.0, "target_share": 0.14},
+                {"season": 2026, "week": 11, "team": "MIN", "opponent": "NE", "position": "WR", "passing_yards": 0.0, "rushing_yards": 0.0, "receiving_yards": 35.0, "receptions": 3.0, "targets": 4.0, "carries": 0.0, "attempts": 0.0, "target_share": 0.14},
+            ],
+            "low snap wr": [
+                {"season": 2026, "week": w, "team": "MIN", "opponent": "NE", "position": "WR", "passing_yards": 0.0, "rushing_yards": 0.0, "receiving_yards": 30.0, "receptions": 2.0, "targets": 2.0, "carries": 0.0, "attempts": 0.0, "target_share": 0.08}
+                for w in range(9, 14)
+            ],
+        }
+        snap_rows = [
+            {"season": "2026", "week": str(w), "team": "MIN", "opponent": "NE", "player": "Active Zero WR", "position": "WR", "offense_snaps": "35", "offense_pct": "0.60"}
+            for w in range(9, 14)
+        ] + [
+            {"season": "2026", "week": str(w), "team": "MIN", "opponent": "NE", "player": "Low Snap WR", "position": "WR", "offense_snaps": "12", "offense_pct": "0.22"}
+            for w in range(9, 14)
+        ]
+        joined, snaps = ppe.left_join_snap_counts_to_player_games(player_games, snap_rows, {"MIN", "NE"}, 2026, 14)
+        self.assertEqual(len(joined["active zero wr"]), 5)  # 3 zero-target snap games appended!
+        self.assertEqual(sum(1 for r in joined["active zero wr"] if r["receiving_yards"] == 0.0), 3)
+
+        cal = json.loads((REPO_ROOT / "data" / "live_calibration.json").read_text(encoding="utf-8"))
+        game = {"game_id": "2026_14_MIN_NE", "season": "2026", "week": "14", "away_team": "MIN", "home_team": "NE"}
+        history = {
+            "player_games": joined,
+            "player_snaps": snaps,
+            "team_qb1": {},
+            "ftn_usage": {},
+            "def_tiers": {"pass": {"NE": "Mid-12"}, "rush": {"NE": "Mid-12"}},
+            "pfr_def": {},
+        }
+        wx = {"venue": "Gillette Stadium", "is_indoor": False, "wind_mph": 3.0, "temp_f": 38, "wind_adj_pts": 0.0}
+        inj = {"out_players": {}, "questionable_players": {}, "news_headlines": []}
+        q_az = {"market": "player_reception_yds", "entity": "Active Zero WR", "side": "Over", "line": 24.5, "books": {"FanDuel": -110, "DraftKings": -110}, "book_count": 2, "avg_implied_prob": 0.524, "devig_implied_prob": 0.50, "avg_american_odds": -110, "best_book": "FanDuel", "best_american_odds": -110}
+        q_low = {"market": "player_reception_yds", "entity": "Low Snap WR", "side": "Over", "line": 19.5, "books": {"FanDuel": -110, "DraftKings": -110}, "book_count": 2, "avg_implied_prob": 0.524, "devig_implied_prob": 0.50, "avg_american_odds": -110, "best_book": "FanDuel", "best_american_odds": -110}
+
+        c_az = ppe.score_quote_candidate(q_az, game, [], history, wx, inj, [], cal["weights"])
+        c_low = ppe.score_quote_candidate(q_low, game, [], history, wx, inj, [], cal["weights"])
+        self.assertIsNotNone(c_az)
+        self.assertEqual(c_az["l5_record"], "2/5")
+        self.assertEqual(c_az["l5_pct"], 40.0)
+        self.assertIsNone(c_low)  # < 40% snap share filtered out!
+
+    def test_qb1_out_penalties_and_both_team_totals_l5_l10(self):
+        cal = json.loads((REPO_ROOT / "data" / "live_calibration.json").read_text(encoding="utf-8"))
+        game = {"game_id": "2026_14_MIN_NE", "season": "2026", "week": "14", "away_team": "MIN", "home_team": "NE"}
+        all_games = (
+            [{"season": "2026", "week": str(w), "away_team": "MIN", "home_team": "CHI", "away_score": "24", "home_score": "21"} for w in range(4, 14)]
+            + [{"season": "2026", "week": str(w), "away_team": "NE", "home_team": "BUF", "away_score": "14", "home_score": "17"} for w in range(4, 14)]
+        )
+        history = {
+            "player_games": {
+                "drake maye": [{"season": 2026, "week": w, "team": "NE", "opponent": "BUF", "position": "QB", "passing_yards": 240.0, "rushing_yards": 20.0, "receiving_yards": 0.0, "receptions": 0.0, "targets": 0.0, "carries": 4.0, "attempts": 32.0, "target_share": 0.0} for w in range(4, 14)],
+                "hunter henry": [{"season": 2026, "week": w, "team": "NE", "opponent": "BUF", "position": "TE", "passing_yards": 0.0, "rushing_yards": 0.0, "receiving_yards": 42.0, "receptions": 4.0, "targets": 6.0, "carries": 0.0, "attempts": 0.0, "target_share": 0.18} for w in range(4, 14)],
+            },
+            "player_snaps": {"hunter henry": [0.78] * 5},
+            "team_qb1": {"NE": "drake maye"},
+            "ftn_usage": {"player_first2_read_rate": {"hunter henry": 0.65}},
+            "def_tiers": {"pass": {"MIN": "Mid-12", "BUF": "Mid-12", "CHI": "Mid-12"}, "rush": {"MIN": "Mid-12"}},
+            "pfr_def": {},
+        }
+        wx = {"venue": "Gillette Stadium", "is_indoor": False, "wind_mph": 3.0, "temp_f": 38, "wind_adj_pts": 0.0}
+        inj_clean = {"out_players": {}, "questionable_players": {}, "news_headlines": []}
+        inj_qb_out = {"out_players": {"drake maye": {"name": "Drake Maye", "team": "NE", "position": "QB", "status": "Out"}}, "questionable_players": {}, "news_headlines": []}
+
+        # No positive target redistribution from QB1 absence
+        self.assertEqual(ppe.compute_injury_share_boosts(history["player_games"], inj_qb_out["out_players"], "NE", team_qb1=history["team_qb1"]), {})
+
+        q_tot = {"market": "totals", "entity": "MIN@NE", "side": "Over", "line": 39.5, "books": {"FanDuel": -110, "DraftKings": -110}, "book_count": 2, "avg_implied_prob": 0.524, "devig_implied_prob": 0.50, "avg_american_odds": -110, "best_book": "FanDuel", "best_american_odds": -110}
+        q_hh = {"market": "player_reception_yds", "entity": "Hunter Henry", "side": "Over", "line": 29.5, "books": {"FanDuel": -110, "DraftKings": -110}, "book_count": 2, "avg_implied_prob": 0.524, "devig_implied_prob": 0.50, "avg_american_odds": -110, "best_book": "FanDuel", "best_american_odds": -110}
+
+        tot_clean = ppe.score_quote_candidate(q_tot, game, all_games, history, wx, inj_clean, [], cal["weights"])
+        tot_qb_out = ppe.score_quote_candidate(q_tot, game, all_games, history, wx, inj_qb_out, [], cal["weights"])
+        self.assertEqual(tot_clean["l5_record"], "5/10")  # Combined MIN (5/5) + NE (0/5)!
+        self.assertEqual(tot_clean["l10_record"], "10/20")
+        self.assertLess(tot_qb_out["model_prob"], tot_clean["model_prob"])
+
+        hh_clean = ppe.score_quote_candidate(q_hh, game, all_games, history, wx, inj_clean, [], cal["weights"])
+        hh_qb_out = ppe.score_quote_candidate(q_hh, game, all_games, history, wx, inj_qb_out, [], cal["weights"])
+        self.assertLess(hh_qb_out["model_prob"], hh_clean["model_prob"])
+        self.assertIn("QB1 Out (-15%)", hh_qb_out["context_note"])
+
+    def test_main_line_priority_max_one_alt_and_smarter_sgp(self):
+        cands = [
+            {"pick_id": "alt1", "market": "player_reception_yds_alternate", "entity": "WR1", "team": "NE", "side": "Over", "line": 49.5, "avg_american_odds": 140, "book_count": 2, "ev_pct": 14.0, "model_prob": 0.47, "implied_prob": 0.416},
+            {"pick_id": "alt2", "market": "player_rush_yds_alternate", "entity": "RB1", "team": "NE", "side": "Over", "line": 59.5, "avg_american_odds": 135, "book_count": 2, "ev_pct": 13.0, "model_prob": 0.48, "implied_prob": 0.425},
+            {"pick_id": "long", "market": "player_reception_yds_alternate", "entity": "WR9", "team": "NE", "side": "Over", "line": 99.5, "avg_american_odds": 400, "book_count": 2, "ev_pct": 15.0, "model_prob": 0.23, "implied_prob": 0.20},
+            {"pick_id": "m1", "market": "player_reception_yds", "entity": "WR2", "team": "NE", "side": "Over", "line": 39.5, "avg_american_odds": -110, "book_count": 3, "ev_pct": 7.0, "model_prob": 0.56, "implied_prob": 0.524},
+            {"pick_id": "m2", "market": "player_receptions", "entity": "TE1", "team": "NE", "side": "Over", "line": 3.5, "avg_american_odds": -105, "book_count": 3, "ev_pct": 6.0, "model_prob": 0.54, "implied_prob": 0.512},
+            {"pick_id": "m3", "market": "totals", "entity": "MIN@NE", "side": "Under", "line": 39.5, "avg_american_odds": -110, "book_count": 4, "ev_pct": 5.5, "model_prob": 0.55, "implied_prob": 0.524},
+            {"pick_id": "m4", "market": "spreads", "entity": "MIN", "side": "Away", "line": -4.5, "avg_american_odds": -112, "book_count": 3, "ev_pct": 4.5, "model_prob": 0.55, "implied_prob": 0.528},
+        ]
+        top5 = ppe.select_top_singles(cands, top_n=5)
+        self.assertEqual(len(top5), 5)
+        alt_cnt = sum(1 for c in top5 if c["market"].endswith("_alternate"))
+        self.assertLessEqual(alt_cnt, 1)
+        for c in top5:
+            self.assertGreaterEqual(c["avg_american_odds"], -135)
+            self.assertLessEqual(c["avg_american_odds"], 155)
+            self.assertGreaterEqual(c["book_count"], 2)
+
+        # Low-total < 41.5 negative target-cannibalization correlation
+        rho = ppe._pair_correlation(cands[3], cands[4], game_total_line=39.5)
+        self.assertEqual(rho, -0.12)
+
+        # Backup-QB SGP guard: reject 2+ pass-catcher Overs on NE when NE QB1 is OUT
+        ne_overs = [
+            {**cands[0], "pick_label": "WR1 Over 49.5"},
+            {**cands[3], "pick_label": "WR2 Over 39.5"},
+        ]
+        self.assertIsNone(ppe.build_optimal_sgp_parlay(ne_overs, stake_units=0.25, qb1_out_teams={"NE"}, game_total_line=39.5))
+
+    def test_syllable_expanded_dp_silence_alignment(self):
+        # Digit-heavy beat 2 should get far higher syllable weight than plain words
+        self.assertGreater(
+            rps.estimate_syllables("Hunter Henry Over 29.5 receiving yards, 1.15 units, 8 percent edge."),
+            rps.estimate_syllables("Vikings versus Patriots."),
+        )
+        # Synthesize 7 voiced bursts separated by 0.25s silence valleys at known intervals
+        rate = 24000
+        burst_durs = [1.8, 3.0, 2.5, 2.5, 2.5, 2.5, 4.5]
+        gap = 0.25
+        pcm = array("h")
+        expected_speech_ends = []
+        expected_next_starts = []
+        t_cur = 0.0
+        for idx, bd in enumerate(burst_durs):
+            n_b = int(round(bd * rate))
+            for k in range(n_b):
+                pcm.append(int(12000 * math.sin(2.0 * math.pi * 220.0 * k / rate)))
+            t_cur += bd
+            if idx < len(burst_durs) - 1:
+                expected_speech_ends.append(t_cur)
+                n_g = int(round(gap * rate))
+                pcm.extend([0] * n_g)
+                t_cur += gap
+                expected_next_starts.append(t_cur)
+        pcm.extend([0] * int(round(0.20 * rate)))
+
+        segs = [
+            "Vikings versus Patriots TNF: 468 lines scanned.",
+            "Hunter Henry Over 29.5 receiving yards, 1.15 units, 8 percent edge.",
+            "Justin Jefferson Over 74.5 receiving yards, 1.00 units, 7 percent edge.",
+            "Jordan Mason Over 58.5 rushing yards, 0.90 units, 6 percent edge.",
+            "Game total Under 39.5, 1.10 units, 9 percent edge.",
+            "Vikings minus 4.5 spread, 0.85 units, 5 percent edge.",
+            "Screenshot the five-leg card and quarter-unit parlay—drop yours in the comments.",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_p = Path(tmp) / "dp_test.wav"
+            with wave.open(str(wav_p), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(rate)
+                wf.writeframes(pcm.tobytes())
+            durs = rps.compute_n_scene_durations(segs, wav_p, n_scenes=7)
+
+        self.assertEqual(len(durs), 7)
+        cum = 0.0
+        for i in range(6):
+            cum += durs[i]
+            # Every boundary cut must fall strictly after burst end (+0.12s pad) and before next burst!
+            self.assertGreaterEqual(cum, expected_speech_ends[i] + 0.08)
+            self.assertLessEqual(cum, expected_next_starts[i] + 0.02)
 
 
 class TestNarrationGateGradingCalibrationAndRender(unittest.TestCase):

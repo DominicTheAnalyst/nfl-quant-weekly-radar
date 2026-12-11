@@ -15,6 +15,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -28,9 +29,6 @@ from generate_weekly_radar import team_nickname
 from primetime_picks_engine import spotlight_slot_label
 from render_and_upload_short import (
     PLAYLIST_TITLE,
-    SAFE_WIDTH,
-    SAFE_X_MAX,
-    SAFE_X_MIN,
     TRAILING_SILENCE_SEC,
     TTS_SAMPLE_RATE,
     _resolve_ffmpeg,
@@ -41,7 +39,11 @@ from render_and_upload_short import (
 )
 
 FOOTER_DISCLAIMER = "Paper-tracked model units for educational analytics"
-SAFE_Y_MAX = 1510
+CARD_X_MIN = 84
+CARD_X_MAX = 960
+CARD_WIDTH = CARD_X_MAX - CARD_X_MIN  # 876 px centered inside safe margins
+CARD_Y_MIN = 95
+CARD_Y_MAX = 1505
 
 
 def _format_odds(odds: int) -> str:
@@ -57,23 +59,23 @@ def _draw_header_and_progress(draw: ImageDraw.ImageDraw, payload: dict, step_idx
     week = payload.get("week")
     reason = str(payload.get("spotlight_reason", "PRIMETIME QUANT")).upper()
     eyebrow = f"DOMINIC THE ANALYST  •  WEEK {week} {reason}" if week else f"DOMINIC THE ANALYST  •  {reason}"
-    f_badge = fit_font(draw, eyebrow, SAFE_WIDTH, 24, 15, bold=True)
-    draw.text((SAFE_X_MIN, 90), eyebrow, fill="#00D4AA", font=f_badge)
+    f_badge = fit_font(draw, eyebrow, CARD_WIDTH, 24, 15, bold=True)
+    draw.text((CARD_X_MIN, CARD_Y_MIN), eyebrow, fill="#00D4AA", font=f_badge)
 
     matchup = str(payload.get("matchup_nicknames") or payload.get("matchup", "NFL SPOTLIGHT"))
-    f_title = fit_font(draw, matchup, SAFE_WIDTH, 46, 26, bold=True)
-    draw.text((SAFE_X_MIN, 130), matchup, fill="#FFFFFF", font=f_title)
+    f_title = fit_font(draw, matchup, CARD_WIDTH, 46, 26, bold=True)
+    draw.text((CARD_X_MIN, 134), matchup, fill="#FFFFFF", font=f_title)
 
     sub = f"Scene {step_idx} of {total_steps}  •  3-Stage Snapshot + 40k Student-t Copula"
-    f_sub = fit_font(draw, sub, SAFE_WIDTH, 22, 14, bold=False)
-    draw.text((SAFE_X_MIN, 192), sub, fill="#A9BCD0", font=f_sub)
-    draw.line([(SAFE_X_MIN, 234), (SAFE_X_MAX, 234)], fill="#243456", width=2)
+    f_sub = fit_font(draw, sub, CARD_WIDTH, 22, 14, bold=False)
+    draw.text((CARD_X_MIN, 194), sub, fill="#A9BCD0", font=f_sub)
+    draw.line([(CARD_X_MIN, 236), (CARD_X_MAX, 236)], fill="#243456", width=2)
 
 
-def _draw_footer(draw: ImageDraw.ImageDraw, y_pos: int = 1474) -> None:
-    f_foot = fit_font(draw, FOOTER_DISCLAIMER, SAFE_WIDTH, 20, 13, bold=False)
+def _draw_footer(draw: ImageDraw.ImageDraw, y_pos: int = 1470) -> None:
+    f_foot = fit_font(draw, FOOTER_DISCLAIMER, CARD_WIDTH, 20, 13, bold=False)
     bbox = draw.textbbox((0, 0), FOOTER_DISCLAIMER, font=f_foot)
-    cx = (SAFE_X_MIN + SAFE_X_MAX) // 2
+    cx = (CARD_X_MIN + CARD_X_MAX) // 2
     draw.text((cx - (bbox[2] - bbox[0]) // 2, y_pos), FOOTER_DISCLAIMER, fill="#7A8AA6", font=f_foot)
 
 
@@ -92,16 +94,16 @@ def render_cover_scene(payload: dict, out_png: Path) -> None:
     week = payload.get("week")
     slot_label = str(payload.get("slot_label") or spotlight_slot_label(str(payload.get("spotlight_reason", ""))))
     eyebrow = f"DOMINIC THE ANALYST  •  WEEK {week} {slot_label.upper()}" if week else f"DOMINIC THE ANALYST  •  {slot_label.upper()}"
-    draw.text((SAFE_X_MIN, 120), eyebrow, fill="#00D4AA", font=fit_font(draw, eyebrow, SAFE_WIDTH, 26, 16, bold=True))
+    draw.text((CARD_X_MIN, 120), eyebrow, fill="#00D4AA", font=fit_font(draw, eyebrow, CARD_WIDTH, 26, 16, bold=True))
 
     away_nick = team_nickname(str(payload.get("away_team", ""))).upper()
     home_nick = team_nickname(str(payload.get("home_team", ""))).upper()
     matchup_big = f"{away_nick} vs {home_nick}"
-    draw.text((SAFE_X_MIN, 192), matchup_big, fill="#FFFFFF", font=fit_font(draw, matchup_big, SAFE_WIDTH, 74, 34, bold=True))
+    draw.text((CARD_X_MIN, 192), matchup_big, fill="#FFFFFF", font=fit_font(draw, matchup_big, CARD_WIDTH, 74, 34, bold=True))
 
     sub_hook = "TOP 5 +EV PROPS & SGP"
-    draw.text((SAFE_X_MIN, 316), sub_hook, fill="#00F5C4", font=fit_font(draw, sub_hook, SAFE_WIDTH, 54, 28, bold=True))
-    draw.line([(SAFE_X_MIN, 416), (SAFE_X_MAX, 416)], fill="#243456", width=3)
+    draw.text((CARD_X_MIN, 316), sub_hook, fill="#00F5C4", font=fit_font(draw, sub_hook, CARD_WIDTH, 54, 28, bold=True))
+    draw.line([(CARD_X_MIN, 416), (CARD_X_MAX, 416)], fill="#243456", width=3)
 
     # Live Quote Count Pill
     q_count = payload.get("quote_count")
@@ -110,17 +112,17 @@ def render_cover_scene(payload: dict, out_png: Path) -> None:
         if q_count
         else f"4-Book Live Odds Scanned • {slot_label}"
     )
-    draw.rounded_rectangle([(SAFE_X_MIN, 466), (SAFE_X_MAX, 586)], radius=24, fill="#103537", outline="#00D4AA", width=3)
-    f_pill = fit_font(draw, pill_text, SAFE_WIDTH - 48, 32, 18, bold=True)
+    draw.rounded_rectangle([(CARD_X_MIN, 466), (CARD_X_MAX, 586)], radius=24, fill="#103537", outline="#00D4AA", width=3)
+    f_pill = fit_font(draw, pill_text, CARD_WIDTH - 48, 32, 18, bold=True)
     pb = draw.textbbox((0, 0), pill_text, font=f_pill)
-    cx = (SAFE_X_MIN + SAFE_X_MAX) // 2
+    cx = (CARD_X_MIN + CARD_X_MAX) // 2
     draw.text((cx - (pb[2] - pb[0]) // 2, 504), pill_text, fill="#4CE8C8", font=f_pill)
 
     # Clean Weather & Key Injury Tag Card (no dense 5-row table on Frame 0:00)
-    inner_l = SAFE_X_MIN + 32
-    inner_w = SAFE_WIDTH - 64
+    inner_l = CARD_X_MIN + 32
+    inner_w = CARD_WIDTH - 64
     wx = payload.get("weather", {})
-    draw.rounded_rectangle([(SAFE_X_MIN, 636), (SAFE_X_MAX, 1080)], radius=26, fill="#1C2541", outline="#3A506B", width=3)
+    draw.rounded_rectangle([(CARD_X_MIN, 636), (CARD_X_MAX, 1080)], radius=26, fill="#1C2541", outline="#3A506B", width=3)
 
     venue = str(wx.get("venue", "Stadium"))
     draw.text((inner_l, 676), f"KICKOFF: {venue.upper()}", fill="#A9BCD0", font=fit_font(draw, f"KICKOFF: {venue.upper()}", inner_w, 24, 15, bold=True))
@@ -133,7 +135,7 @@ def render_cover_scene(payload: dict, out_png: Path) -> None:
         wx_tag = f"{wx.get('wind_mph', 0):.0f} mph Wind  •  {wx.get('temp_f', 45)}°F  •  {adj_str}"
     draw.text((inner_l, 736), wx_tag, fill="#FFFFFF", font=fit_font(draw, wx_tag, inner_w, 34, 19, bold=True))
 
-    draw.line([(inner_l, 822), (SAFE_X_MAX - 32, 822)], fill="#2A395B", width=2)
+    draw.line([(inner_l, 822), (CARD_X_MAX - 32, 822)], fill="#2A395B", width=2)
 
     out_list = payload.get("out_players_summary") or []
     draw.text((inner_l, 856), "INJURY LOCK & USAGE SHIFT", fill="#FFD166", font=fit_font(draw, "INJURY LOCK & USAGE SHIFT", inner_w, 24, 15, bold=True))
@@ -141,7 +143,7 @@ def render_cover_scene(payload: dict, out_png: Path) -> None:
         names = [str(x).split(" (")[0] for x in out_list[:2]]
         extra = f" (+{len(out_list) - 2})" if len(out_list) > 2 else ""
         inj_tag = f"OUT: {', '.join(names)}{extra}"
-        inj_sub = "70% vacated target/carry share redistributed"
+        inj_sub = "QB1 Out (-15% pass/-3.5 pt) • Skill share adjusted"
         inj_col = "#FF8585"
     else:
         inj_tag = "No Key Skill-Position Out Flags"
@@ -151,7 +153,7 @@ def render_cover_scene(payload: dict, out_png: Path) -> None:
     draw.text((inner_l, 984), inj_sub, fill="#D8E2DC", font=fit_font(draw, inj_sub, inner_w, 25, 16, bold=False))
 
     # Bottom Hook Pill
-    draw.rounded_rectangle([(SAFE_X_MIN, 1136), (SAFE_X_MAX, 1324)], radius=26, fill="#223154", outline="#00D4AA", width=4)
+    draw.rounded_rectangle([(CARD_X_MIN, 1136), (CARD_X_MAX, 1324)], radius=26, fill="#223154", outline="#00D4AA", width=4)
     b1 = "5 LOCKED SINGLES  •  0.25u COPULA SGP"
     b2 = "40,000 Student-t Draws  •  Pre-Kickoff Lock"
     draw.text((inner_l, 1178), b1, fill="#FFFFFF", font=fit_font(draw, b1, inner_w, 33, 18, bold=True))
@@ -166,12 +168,12 @@ def render_single_pick_scene(payload: dict, pick: dict, pick_num: int, out_png: 
     draw = ImageDraw.Draw(img)
     _draw_header_and_progress(draw, payload, pick_num + 1, 7)
 
-    inner_l = SAFE_X_MIN + 28
-    inner_r = SAFE_X_MAX - 28
+    inner_l = CARD_X_MIN + 28
+    inner_r = CARD_X_MAX - 28
     inner_w = inner_r - inner_l
 
-    # Main Pick Card (y = 262..1430)
-    draw.rounded_rectangle([(SAFE_X_MIN, 262), (SAFE_X_MAX, 1430)], radius=26, fill="#1C2541", outline="#00D4AA", width=4)
+    # Main Pick Card (x = 84..960, y = 262..1430)
+    draw.rounded_rectangle([(CARD_X_MIN, 262), (CARD_X_MAX, 1430)], radius=26, fill="#1C2541", outline="#00D4AA", width=4)
 
     # Top row: PICK #N badge + Unit Stake pill
     badge_txt = f"LOCKED SINGLE #{pick_num}"
@@ -245,12 +247,12 @@ def render_recap_and_sgp_scene(payload: dict, out_png: Path) -> None:
     draw = ImageDraw.Draw(img)
     _draw_header_and_progress(draw, payload, 7, 7)
 
-    inner_l = SAFE_X_MIN + 26
-    inner_r = SAFE_X_MAX - 26
+    inner_l = CARD_X_MIN + 26
+    inner_r = CARD_X_MAX - 26
     inner_w = inner_r - inner_l
 
     # 5 Singles Summary Box
-    draw.rounded_rectangle([(SAFE_X_MIN, 256), (SAFE_X_MAX, 760)], radius=22, fill="#1C2541", outline="#3A506B", width=3)
+    draw.rounded_rectangle([(CARD_X_MIN, 256), (CARD_X_MAX, 760)], radius=22, fill="#1C2541", outline="#3A506B", width=3)
     draw.text((inner_l, 282), "ALL 5 LOCKED SINGLES (AVG BOOK PRICE)", fill="#00D4AA", font=fit_font(draw, "ALL 5 LOCKED SINGLES (AVG BOOK PRICE)", inner_w, 25, 16, bold=True))
     y_s = 334
     for idx, s in enumerate(payload.get("singles", [])[:5], start=1):
@@ -260,7 +262,7 @@ def render_recap_and_sgp_scene(payload: dict, out_png: Path) -> None:
 
     # Optimal SGP Card
     parlay = payload.get("parlay")
-    draw.rounded_rectangle([(SAFE_X_MIN, 790), (SAFE_X_MAX, 1270)], radius=22, fill="#223154", outline="#00D4AA", width=4)
+    draw.rounded_rectangle([(CARD_X_MIN, 790), (CARD_X_MAX, 1270)], radius=22, fill="#223154", outline="#00D4AA", width=4)
     if parlay:
         hdr = f"{parlay['units']:.2f}u  {parlay['pricing_label'].upper()} ({parlay['leg_count']} LEGS)"
         draw.text((inner_l, 820), hdr, fill="#4CE8C8", font=fit_font(draw, hdr, inner_w, 28, 17, bold=True))
@@ -274,15 +276,15 @@ def render_recap_and_sgp_scene(payload: dict, out_png: Path) -> None:
         ev_sgp = f"40,000 Antithetic Student-t(df=5) Draws  |  Est. {parlay['est_ev_pct']:+.1f}% EV"
         draw.text((inner_l, 1214), ev_sgp, fill="#FFD166", font=fit_font(draw, ev_sgp, inner_w, 23, 14, bold=True))
     else:
-        draw.text((inner_l, 960), "No SGP cleared minimum joint hit-rate threshold tonight.", fill="#A9BCD0", font=fit_font(draw, "No SGP cleared minimum joint hit-rate threshold tonight.", inner_w, 26, 16, bold=False))
+        draw.text((inner_l, 960), "No SGP cleared correlation/hit-rate filter tonight.", fill="#A9BCD0", font=fit_font(draw, "No SGP cleared correlation/hit-rate filter tonight.", inner_w, 26, 16, bold=False))
 
     # Emerald CTA Banner inside safe zone
-    draw.rounded_rectangle([(SAFE_X_MIN, 1300), (SAFE_X_MAX, 1456)], radius=22, fill="#00F5C4", outline="#FFFFFF", width=4)
+    draw.rounded_rectangle([(CARD_X_MIN, 1300), (CARD_X_MAX, 1456)], radius=22, fill="#00F5C4", outline="#FFFFFF", width=4)
     cta1 = "FULL 6-TAB EXCEL (.XLSX) + 3-BOOK SGP ENGINE"
     cta2 = "Tap tool link on @dominictheanalyst  •  apify.com/dominic_the_analyst"
     f_c1 = fit_font(draw, cta1, inner_w, 27, 17, bold=True)
     f_c2 = fit_font(draw, cta2, inner_w, 23, 14, bold=True)
-    cx = (SAFE_X_MIN + SAFE_X_MAX) // 2
+    cx = (CARD_X_MIN + CARD_X_MAX) // 2
     b1 = draw.textbbox((0, 0), cta1, font=f_c1)
     b2 = draw.textbbox((0, 0), cta2, font=f_c2)
     draw.text((cx - (b1[2] - b1[0]) // 2, 1330), cta1, fill="#0B132B", font=f_c1)
@@ -313,21 +315,135 @@ def render_primetime_scenes(payload: dict, reports_dir: Path) -> list[Path]:
     return paths
 
 
+_ONES = [
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+    "eighteen", "nineteen",
+]
+_TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+
+
+def _int_to_words(n: int) -> str:
+    if n < 0:
+        return "minus " + _int_to_words(-n)
+    if n < 20:
+        return _ONES[n]
+    if n < 100:
+        return _TENS[n // 10] + ("" if n % 10 == 0 else " " + _ONES[n % 10])
+    if n < 1000:
+        return _ONES[n // 100] + " hundred" + ("" if n % 100 == 0 else " " + _int_to_words(n % 100))
+    if n < 1_000_000:
+        return _int_to_words(n // 1000) + " thousand" + ("" if n % 1000 == 0 else " " + _int_to_words(n % 1000))
+    return str(n)
+
+
+def expand_text_for_syllables(text: str) -> str:
+    """Expand numbers, decimals, symbols, and sports acronyms to true spoken syllable equivalents."""
+    s = str(text or "")
+    s = s.replace("+", " plus ").replace("%", " percent ").replace("—", " , ")
+    for acro, spoken in (
+        ("T.J.", "T J"), ("A.J.", "A J"), ("D.J.", "D J"), ("J.J.", "J J"), ("K.J.", "K J"),
+        ("TNF", "T N F"), ("MNF", "M N F"), ("SNF", "S N F"), ("SGP", "S G P"),
+        ("EV", "E V"), ("QB", "Q B"), ("L5", "L five"), ("L10", "L ten"),
+    ):
+        s = re.sub(rf"\b{re.escape(acro)}\b", spoken, s)
+
+    def _repl_num(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        if "." in raw:
+            whole_s, frac_s = raw.split(".", 1)
+            whole_w = _int_to_words(int(whole_s))
+            frac_w = " ".join(_ONES[int(ch)] for ch in frac_s if ch.isdigit())
+            return f"{whole_w} point {frac_w}"
+        return _int_to_words(int(raw))
+
+    return re.sub(r"\d+(?:\.\d+)?", _repl_num, s)
+
+
+def estimate_syllables(text: str) -> int:
+    expanded = expand_text_for_syllables(text).lower()
+    total = 0
+    for tok in re.findall(r"[a-z]+", expanded):
+        if len(tok) == 1:
+            total += 1
+        else:
+            groups = re.findall(r"[aeiouy]+", tok)
+            cnt = len(groups)
+            if tok.endswith("e") and cnt > 1 and not tok.endswith(("le", "ee")):
+                cnt -= 1
+            total += max(1, cnt)
+    # Account for breath pauses on punctuation
+    total += len(re.findall(r"[,.;:!?—]", str(text))) * 2
+    return max(1, total)
+
+
+def detect_silence_valleys(
+    samples: array,
+    rate: int,
+    min_ms: int = 140,
+    post_speech_pad: float = 0.12,
+) -> tuple[list[tuple[float, float, float, float]], float, float]:
+    """
+    Scan 10ms RMS windows to find all >= min_ms low-RMS silence valleys.
+    Returns ([(start_t, end_t, mean_rms, cut_t), ...], p90_rms, speech_end_t).
+    """
+    frame_len = max(1, int(round(0.010 * rate)))  # 10ms frames
+    frame_rms: list[float] = []
+    for idx in range(0, len(samples), frame_len):
+        chunk = samples[idx : idx + frame_len]
+        if not chunk:
+            continue
+        frame_rms.append(math.sqrt(sum(s * s for s in chunk) / len(chunk)))
+    if not frame_rms:
+        return [], 1000.0, len(samples) / float(rate)
+
+    voiced = sorted(r for r in frame_rms if r > 150.0)
+    p90_rms = voiced[int(0.90 * (len(voiced) - 1))] if voiced else max(frame_rms)
+    thresh = max(250.0, 0.06 * p90_rms)
+
+    last_voiced_idx = len(frame_rms) - 1
+    while last_voiced_idx > 0 and frame_rms[last_voiced_idx] <= thresh:
+        last_voiced_idx -= 1
+    speech_end_t = min(len(samples) / float(rate), (last_voiced_idx + 1) * 0.010)
+
+    min_frames = max(1, int(math.ceil(min_ms / 10.0)))
+    valleys: list[tuple[float, float, float, float]] = []
+    i = 0
+    while i < len(frame_rms):
+        if frame_rms[i] <= thresh:
+            j = i
+            while j < len(frame_rms) and frame_rms[j] <= thresh:
+                j += 1
+            start_t = i * 0.010
+            end_t = j * 0.010
+            if (j - i) >= min_frames and start_t >= 0.45 and end_t <= speech_end_t + 0.02:
+                mean_rms = sum(frame_rms[i:j]) / (j - i)
+                cut_t = min(end_t - 0.01, start_t + post_speech_pad)
+                valleys.append((round(start_t, 3), round(end_t, 3), round(mean_rms, 1), round(cut_t, 3)))
+            i = j
+        else:
+            i += 1
+    return valleys, p90_rms, speech_end_t
+
+
 def compute_n_scene_durations(
     segments: list[str],
     wav_path: Path | None,
     n_scenes: int = 7,
-    default_duration: float = 42.0,
+    default_duration: float = 30.0,
 ) -> list[float]:
-    """Snap N-1 scene boundaries to lowest-RMS 25ms breath pauses within +-1.2s of char ratios."""
+    """
+    Syllable-expanded global dynamic programming alignment over >= 140ms silence valleys
+    with +0.12s post-speech padding so no card transitions mid-word.
+    """
     seg_texts = [s.strip() for s in segments[:n_scenes]]
     while len(seg_texts) < n_scenes:
         seg_texts.append("channel")
-    weights = [max(1, len(s)) for s in seg_texts]
-    total_chars = float(sum(weights))
+    weights = [max(1, estimate_syllables(s)) for s in seg_texts]
+    total_syl = float(sum(weights))
 
     if not (wav_path and wav_path.exists()):
-        return [round(default_duration * (w / total_chars), 3) for w in weights]
+        return [round(default_duration * (w / total_syl), 3) for w in weights]
 
     with wave.open(str(wav_path), "rb") as wf:
         rate = wf.getframerate() or TTS_SAMPLE_RATE
@@ -336,36 +452,90 @@ def compute_n_scene_durations(
     samples = array("h")
     samples.frombytes(raw[: len(raw) - (len(raw) % 2)])
     total_dur = len(samples) / float(rate)
-    speech_dur = max(float(n_scenes), total_dur - TRAILING_SILENCE_SEC)
 
+    valleys, p90_rms, speech_end_t = detect_silence_valleys(samples, rate, min_ms=140, post_speech_pad=0.12)
+    speech_dur = max(float(n_scenes), min(speech_end_t, total_dur - TRAILING_SILENCE_SEC))
+
+    num_cuts = n_scenes - 1
+    targets: list[float] = []
+    cum = 0.0
+    for i in range(num_cuts):
+        cum += weights[i]
+        targets.append(speech_dur * (cum / total_syl))
+
+    # Candidate list: real >=140ms silence valleys preferred; fallback only if a target has no valley within +-3.0s
+    candidates: list[tuple[float, float, bool]] = [(v[3], v[2], True) for v in valleys]
     win_samples = max(1, int(round(0.025 * rate)))
     step_samples = max(1, win_samples // 2)
-    search_rad = 1.2
-    min_scene = 0.6
-
-    boundaries = [0.0]
-    cum_chars = 0.0
-    for i in range(n_scenes - 1):
-        cum_chars += weights[i]
-        target_t = speech_dur * (cum_chars / total_chars)
-        low_t = max(boundaries[-1] + min_scene, target_t - search_rad)
-        high_t = min(total_dur - (n_scenes - 1 - i) * min_scene, target_t + search_rad)
-        if low_t >= high_t:
-            boundaries.append(round(low_t, 3))
+    for t in targets:
+        if any(abs(c[0] - t) <= 3.0 for c in candidates) and len(candidates) >= num_cuts:
             continue
-
-        low_idx = max(0, int(round(low_t * rate)))
-        high_idx = min(len(samples) - win_samples, int(round(high_t * rate)))
-        best_t = target_t
-        best_rms = float("inf")
-        for idx in range(low_idx, max(low_idx + 1, high_idx + 1), step_samples):
+        lo_i = max(0, int(round(max(0.5, t - 1.8) * rate)))
+        hi_i = min(len(samples) - win_samples, int(round(min(speech_dur - 0.5, t + 1.8) * rate)))
+        best_t, best_rms = t, float("inf")
+        for idx in range(lo_i, max(lo_i + 1, hi_i + 1), step_samples):
             chunk = samples[idx : idx + win_samples]
             rms = math.sqrt(sum(s * s for s in chunk) / len(chunk))
             if rms < best_rms:
                 best_rms = rms
-                best_t = (idx + win_samples / 2.0) / float(rate)
-        boundaries.append(round(best_t, 3))
-    boundaries.append(round(total_dur, 3))
+                best_t = min(speech_dur - 0.3, (idx / float(rate)) + 0.10)
+        candidates.append((round(best_t, 3), round(best_rms, 1), False))
+
+    # Sort and deduplicate candidate timestamps within 50ms (prefer real silence valleys)
+    candidates.sort(key=lambda x: x[0])
+    dedup: list[tuple[float, float, bool]] = []
+    for ct, rms, is_valley in candidates:
+        if not dedup or (ct - dedup[-1][0]) >= 0.05:
+            dedup.append((ct, rms, is_valley))
+        elif (is_valley and not dedup[-1][2]) or (is_valley == dedup[-1][2] and rms < dedup[-1][1]):
+            dedup[-1] = (ct, rms, is_valley)
+    candidates = dedup
+
+    min_scene = min(1.2, speech_dur / float(n_scenes + 1))
+    m_cands = len(candidates)
+    if m_cands < num_cuts:
+        cuts = targets
+    else:
+        inf = 1e18
+        dp = [[inf] * m_cands for _ in range(num_cuts)]
+        parent = [[-1] * m_cands for _ in range(num_cuts)]
+
+        def _cand_cost(t_idx: int, ct: float, rms: float, is_valley: bool) -> float:
+            valley_bonus = 0.0 if is_valley else 25.0
+            rms_pen = 8.0 * ((rms / max(1.0, p90_rms)) ** 2)
+            return ((ct - targets[t_idx]) ** 2) + rms_pen + valley_bonus
+
+        for j, (ct, rms, is_val) in enumerate(candidates):
+            if ct >= min_scene and ct <= total_dur - num_cuts * min_scene:
+                dp[0][j] = _cand_cost(0, ct, rms, is_val)
+        for i in range(1, num_cuts):
+            rem = num_cuts - i
+            for j, (ct, rms, is_val) in enumerate(candidates):
+                if ct > total_dur - rem * min_scene:
+                    continue
+                step_pen = _cand_cost(i, ct, rms, is_val)
+                best_prev = inf
+                best_p = -1
+                for p in range(j):
+                    if ct - candidates[p][0] >= min_scene and dp[i - 1][p] < best_prev:
+                        best_prev = dp[i - 1][p]
+                        best_p = p
+                if best_p >= 0:
+                    dp[i][j] = best_prev + step_pen
+                    parent[i][j] = best_p
+
+        last_j = min(range(m_cands), key=lambda j: dp[num_cuts - 1][j])
+        if dp[num_cuts - 1][last_j] >= inf * 0.5:
+            cuts = targets
+        else:
+            cuts_rev: list[float] = []
+            cur = last_j
+            for i in range(num_cuts - 1, -1, -1):
+                cuts_rev.append(candidates[cur][0])
+                cur = parent[i][cur]
+            cuts = list(reversed(cuts_rev))
+
+    boundaries = [0.0] + cuts + [round(total_dur, 3)]
     return [round(boundaries[i + 1] - boundaries[i], 3) for i in range(n_scenes)]
 
 

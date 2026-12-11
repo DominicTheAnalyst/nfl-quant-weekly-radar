@@ -486,6 +486,43 @@ def find_odds_event_id(api_key: str, away_abbr: str, home_abbr: str, kickoff_utc
     return None
 
 
+def attach_devigged_probs(quotes: list[dict]) -> list[dict]:
+    """Attach consensus de-vigged implied probability to each normalized quote."""
+    by_key: dict[tuple, dict] = {}
+    for q in quotes:
+        mkt = q["market"]
+        ent = q["entity"]
+        side = q["side"]
+        line = round(float(q["line"]), 2)
+        if mkt == "spreads":
+            by_key[(mkt, line, side)] = q
+        else:
+            by_key[(mkt, ent, side, line)] = q
+
+    for q in quotes:
+        mkt = q["market"]
+        ent = q["entity"]
+        side = q["side"]
+        line = round(float(q["line"]), 2)
+        avg_imp = float(q["avg_implied_prob"])
+        opp = None
+        if mkt == "spreads":
+            opp_side = "Away" if side == "Home" else "Home"
+            opp = by_key.get((mkt, round(-line, 2), opp_side))
+        elif side in ("Over", "Under"):
+            opp_side = "Under" if side == "Over" else "Over"
+            opp = by_key.get((mkt, ent, opp_side, line))
+
+        if opp is not None:
+            opp_imp = float(opp["avg_implied_prob"])
+            denom = avg_imp + opp_imp
+            devig = (avg_imp / denom) if denom > 0 else avg_imp
+        else:
+            devig = clamp(avg_imp / 1.045, 0.01, 0.99)
+        q["devig_implied_prob"] = round(devig, 5)
+    return quotes
+
+
 def normalize_odds_quotes(event_payload: dict, away_abbr: str, home_abbr: str) -> list[dict]:
     """
     Extract strictly real posted quotes across FanDuel, DraftKings, BetMGM, and Caesars.
@@ -561,7 +598,7 @@ def normalize_odds_quotes(event_payload: dict, away_abbr: str, home_abbr: str) -
                 "best_american_odds": int(best_odds),
             }
         )
-    return quotes
+    return attach_devigged_probs(quotes)
 
 
 def fetch_event_odds_live(
@@ -728,6 +765,80 @@ def _stream_csv_rows(url: str, gz: bool = False) -> list[dict]:
         return list(csv.DictReader(wrapper))
 
 
+def left_join_snap_counts_to_player_games(
+    player_games: dict[str, list[dict]],
+    snap_rows: list[dict],
+    target_teams: set[str],
+    season: int,
+    week: int,
+) -> tuple[dict[str, list[dict]], dict[str, list[float]]]:
+    """
+    Left-join nflverse snap_counts (offense_snaps >= 1) onto weekly player_games so
+    active games with 0 targets/carries are recorded as 0 instead of skipped.
+    """
+    existing_idx: dict[tuple[str, int, int], dict] = {}
+    for norm_n, rows in player_games.items():
+        for r in rows:
+            existing_idx[(norm_n, int(r["season"]), int(r["week"]))] = r
+
+    player_snaps: dict[str, list[float]] = defaultdict(list)
+    sorted_snaps = sorted(
+        snap_rows,
+        key=lambda r: (_safe_int(r.get("season"), 0) or 0, _safe_int(r.get("week"), 0) or 0),
+    )
+    for r in sorted_snaps:
+        s_val = _safe_int(r.get("season"), season) or season
+        w_val = _safe_int(r.get("week"), 0) or 0
+        if s_val > season or (s_val == season and w_val >= week):
+            continue
+        tm = _canonical_abbr(r.get("team", ""))
+        opp = _canonical_abbr(r.get("opponent", ""))
+        off_snaps = _safe_int(r.get("offense_snaps"), 0) or 0
+        if off_snaps < 1:
+            continue
+        pname = (r.get("player") or "").strip()
+        if not pname:
+            continue
+        norm_n = normalize_player_name(pname)
+        off_pct = _safe_float(r.get("offense_pct"), 0.0) or 0.0
+
+        if s_val == season and tm in target_teams:
+            player_snaps[norm_n].append(off_pct)
+
+        key = (norm_n, s_val, w_val)
+        if key in existing_idx:
+            existing_idx[key]["offense_snaps"] = off_snaps
+            existing_idx[key]["offense_pct"] = off_pct
+        elif tm in target_teams or norm_n in player_games:
+            zero_row = {
+                "season": s_val,
+                "week": w_val,
+                "game_id": (r.get("game_id") or "").strip(),
+                "player_id": "",
+                "player_name": pname,
+                "position": (r.get("position") or "").strip().upper(),
+                "team": tm,
+                "opponent": opp,
+                "passing_yards": 0.0,
+                "rushing_yards": 0.0,
+                "receiving_yards": 0.0,
+                "receptions": 0.0,
+                "targets": 0.0,
+                "carries": 0.0,
+                "attempts": 0.0,
+                "target_share": 0.0,
+                "offense_snaps": off_snaps,
+                "offense_pct": off_pct,
+            }
+            player_games.setdefault(norm_n, []).append(zero_row)
+            existing_idx[key] = zero_row
+
+    for k in player_games:
+        player_games[k].sort(key=lambda x: (x["season"], x["week"]))
+
+    return player_games, dict(player_snaps)
+
+
 def load_player_history(season: int, week: int, target_teams: set[str], offline_demo: bool = False) -> dict:
     """
     Load historical weekly player stats, snap counts, FTN charting, PFR defense stats,
@@ -737,6 +848,7 @@ def load_player_history(season: int, week: int, target_teams: set[str], offline_
         return {
             "player_games": {},
             "player_snaps": {},
+            "team_qb1": {},
             "ftn_usage": {},
             "team_box_rate": {},
             "def_tiers": {},
@@ -746,6 +858,8 @@ def load_player_history(season: int, week: int, target_teams: set[str], offline_
     seasons_to_load = [season] if week >= 11 else [season - 1, season]
     player_games: dict[str, list[dict]] = defaultdict(list)
     player_id_to_norm: dict[str, str] = {}
+    qb_attempts: dict[tuple[str, str], float] = defaultdict(float)
+    all_snap_rows: list[dict] = []
 
     for s in seasons_to_load:
         urls = [
@@ -770,13 +884,15 @@ def load_player_history(season: int, week: int, target_teams: set[str], offline_
                 continue
             tm = _canonical_abbr(r.get("team") or r.get("recent_team") or "")
             opp = _canonical_abbr(r.get("opponent_team") or "")
+            pos = (r.get("position") or "").strip().upper()
+            atts = _safe_float(r.get("attempts"), 0.0) or 0.0
             rec = {
                 "season": s_val,
                 "week": w_val,
                 "game_id": (r.get("game_id") or "").strip(),
                 "player_id": (r.get("player_id") or "").strip(),
                 "player_name": pname,
-                "position": (r.get("position") or "").strip().upper(),
+                "position": pos,
                 "team": tm,
                 "opponent": opp,
                 "passing_yards": _safe_float(r.get("passing_yards"), 0.0) or 0.0,
@@ -785,36 +901,35 @@ def load_player_history(season: int, week: int, target_teams: set[str], offline_
                 "receptions": _safe_float(r.get("receptions"), 0.0) or 0.0,
                 "targets": _safe_float(r.get("targets"), 0.0) or 0.0,
                 "carries": _safe_float(r.get("carries"), 0.0) or 0.0,
+                "attempts": atts,
                 "target_share": _safe_float(r.get("target_share"), 0.0) or 0.0,
             }
             norm_n = normalize_player_name(pname)
             if rec["player_id"]:
                 player_id_to_norm[rec["player_id"]] = norm_n
+            if s_val == season and pos == "QB" and atts > 0 and tm:
+                qb_attempts[(tm, norm_n)] += atts
             player_games[norm_n].append(rec)
 
-    for k in player_games:
-        player_games[k].sort(key=lambda x: (x["season"], x["week"]))
+        try:
+            all_snap_rows.extend(
+                _stream_csv_rows(
+                    f"https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_{s}.csv"
+                )
+            )
+        except Exception:
+            pass
 
-    # Snap counts (current season)
-    player_snaps: dict[str, list[float]] = defaultdict(list)
-    try:
-        snap_rows = _stream_csv_rows(
-            f"https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_{season}.csv"
-        )
-        snap_rows.sort(key=lambda r: (_safe_int(r.get("season"), 0) or 0, _safe_int(r.get("week"), 0) or 0))
-        for r in snap_rows:
-            w_val = _safe_int(r.get("week"), 0) or 0
-            if w_val >= week:
-                continue
-            tm = _canonical_abbr(r.get("team", ""))
-            if tm not in target_teams:
-                continue
-            pct = _safe_float(r.get("offense_pct"))
-            pname = (r.get("player") or "").strip()
-            if pct is not None and pname:
-                player_snaps[normalize_player_name(pname)].append(pct)
-    except Exception:
-        pass
+    team_qb1: dict[str, str] = {}
+    best_qb_atts: dict[str, float] = {}
+    for (tm, norm_n), tot_atts in qb_attempts.items():
+        if tot_atts > best_qb_atts.get(tm, -1.0):
+            best_qb_atts[tm] = tot_atts
+            team_qb1[tm] = norm_n
+
+    player_games_joined, player_snaps = left_join_snap_counts_to_player_games(
+        dict(player_games), all_snap_rows, target_teams, season, week
+    )
 
     # PBP (stream current season for def tiers + FTN play join)
     def_pass_epa: dict[str, list[float]] = defaultdict(list)
@@ -985,8 +1100,9 @@ def load_player_history(season: int, week: int, target_teams: set[str], offline_
         pass
 
     return {
-        "player_games": dict(player_games),
-        "player_snaps": dict(player_snaps),
+        "player_games": player_games_joined,
+        "player_snaps": player_snaps,
+        "team_qb1": team_qb1,
         "ftn_usage": ftn_usage,
         "def_tiers": def_tiers,
         "pfr_def": pfr_def,
@@ -1076,13 +1192,16 @@ def compute_injury_share_boosts(
     player_games: dict[str, list[dict]],
     out_players: dict[str, dict],
     team_abbr: str,
+    team_qb1: dict[str, str] | None = None,
 ) -> dict[str, float]:
     """
-    When an active-rotation teammate (>=10% target/carry share) is OUT,
+    When an active-rotation skill teammate (WR/TE/RB, >=10% target/carry share) is OUT,
     redistribute 70% of vacated share proportionally across remaining healthy teammates.
+    Starting QB1 absence is NEVER treated as a positive target/carry redistribution.
     """
     boosts: dict[str, float] = {}
     team_abbr = _canonical_abbr(team_abbr)
+    qb1_norm = (team_qb1 or {}).get(team_abbr, "")
 
     team_players: list[tuple[str, str, float, float]] = []
     for norm_name, rows in player_games.items():
@@ -1094,9 +1213,17 @@ def compute_injury_share_boosts(
         avg_carries = sum(r["carries"] for r in recent) / len(recent)
         team_players.append((norm_name, pos, avg_tgt_share, avg_carries))
 
-    # Passing/receiving share redistribution (WR/TE)
-    vacated_tgt = sum(ts for nm, pos, ts, _ in team_players if nm in out_players and ts >= 0.10)
-    healthy_rec = [(nm, ts) for nm, pos, ts, _ in team_players if nm not in out_players and pos in ("WR", "TE", "RB") and ts > 0.03]
+    # Passing/receiving share redistribution (WR/TE/RB only; exclude QB1)
+    vacated_tgt = sum(
+        ts
+        for nm, pos, ts, _ in team_players
+        if nm in out_players and pos != "QB" and nm != qb1_norm and ts >= 0.10
+    )
+    healthy_rec = [
+        (nm, ts)
+        for nm, pos, ts, _ in team_players
+        if nm not in out_players and pos in ("WR", "TE", "RB") and ts > 0.03
+    ]
     rec_pool = sum(ts for _, ts in healthy_rec)
     if vacated_tgt > 0 and rec_pool > 0:
         for nm, ts in healthy_rec:
@@ -1168,50 +1295,82 @@ def score_quote_candidate(
     def_tiers = history.get("def_tiers", {})
     ftn_usage = history.get("ftn_usage", {})
     pfr_def = history.get("pfr_def", {})
+    team_qb1 = history.get("team_qb1", {})
+    qb1_out_teams = {tm for tm, qb_norm in team_qb1.items() if qb_norm in out_players}
 
     if market in ("spreads", "totals"):
         player_team = entity if market == "spreads" else home
         opp_team = home if player_team == away else away
-        recent_g = _team_recent_games(all_games, player_team, season, week)
-        outcomes: list[tuple[float, dict]] = []
-        for g in recent_g[-10:]:
-            a_sc = float(g["away_score"])
-            h_sc = float(g["home_score"])
-            if market == "totals":
-                total_pts = a_sc + h_sc
-                hit = 1.0 if (total_pts > line if side == "Over" else total_pts < line) else (0.5 if total_pts == line else 0.0)
-            else:
-                is_home = _canonical_abbr(g.get("home_team", "")) == player_team
-                margin = (h_sc - a_sc) if is_home else (a_sc - h_sc)
-                adj_margin = margin + line
-                hit = 1.0 if adj_margin > 0 else (0.5 if adj_margin == 0 else 0.0)
-            outcomes.append((hit, g))
-        l10_hits = [h for h, _ in outcomes]
-        l5_hits = [h for h, _ in outcomes[-5:]]
         tier_map = def_tiers.get("pass", {})
         opp_tier = tier_map.get(opp_team, "Mid-12")
         sim_tier_label = opp_tier
-        sim_hits = [
-            h
-            for h, g in outcomes
-            if tier_map.get(
-                _canonical_abbr(g["away_team"] if _canonical_abbr(g["home_team"]) == player_team else g["home_team"]),
-                "Mid-12",
-            )
-            == opp_tier
-        ]
-        # Weather & usage context
-        usage_score = 0.52
+
+        if market == "totals":
+            away_recent = _team_recent_games(all_games, away, season, week)
+            home_recent = _team_recent_games(all_games, home, season, week)
+            l5_games = [(away, g) for g in away_recent[-5:]] + [(home, g) for g in home_recent[-5:]]
+            l10_games = [(away, g) for g in away_recent[-10:]] + [(home, g) for g in home_recent[-10:]]
+            for tm_ref, g in l10_games:
+                total_pts = float(g["away_score"]) + float(g["home_score"])
+                hit = 1.0 if (total_pts > line if side == "Over" else total_pts < line) else (0.5 if total_pts == line else 0.0)
+                l10_hits.append(hit)
+                opp_in_g = _canonical_abbr(g["away_team"] if _canonical_abbr(g["home_team"]) == tm_ref else g["home_team"])
+                if tier_map.get(opp_in_g, "Mid-12") == opp_tier:
+                    sim_hits.append(hit)
+            for _, g in l5_games:
+                total_pts = float(g["away_score"]) + float(g["home_score"])
+                l5_hits.append(
+                    1.0 if (total_pts > line if side == "Over" else total_pts < line) else (0.5 if total_pts == line else 0.0)
+                )
+        else:
+            player_recent = _team_recent_games(all_games, player_team, season, week)
+            opp_recent = _team_recent_games(all_games, opp_team, season, week)
+
+            def _ats_hit(g: dict, target_tm: str, pts_line: float) -> float:
+                a_sc = float(g["away_score"])
+                h_sc = float(g["home_score"])
+                is_home = _canonical_abbr(g.get("home_team", "")) == target_tm
+                margin = (h_sc - a_sc) if is_home else (a_sc - h_sc)
+                adj = margin + pts_line
+                return 1.0 if adj > 0 else (0.5 if adj == 0 else 0.0)
+
+            l5_pairs = [(player_team, g, line) for g in player_recent[-5:]] + [(opp_team, g, -line) for g in opp_recent[-5:]]
+            l10_pairs = [(player_team, g, line) for g in player_recent[-10:]] + [(opp_team, g, -line) for g in opp_recent[-10:]]
+            for tm_ref, g, eff_line in l10_pairs:
+                hit = _ats_hit(g, tm_ref, eff_line)
+                # For opp_recent, opponent failing to cover -line equals target side covering
+                if tm_ref == opp_team:
+                    hit = 1.0 - hit
+                l10_hits.append(hit)
+                opp_in_g = _canonical_abbr(g["away_team"] if _canonical_abbr(g["home_team"]) == tm_ref else g["home_team"])
+                if tier_map.get(opp_in_g, "Mid-12") == opp_tier:
+                    sim_hits.append(hit)
+            for tm_ref, g, eff_line in l5_pairs:
+                hit = _ats_hit(g, tm_ref, eff_line)
+                if tm_ref == opp_team:
+                    hit = 1.0 - hit
+                l5_hits.append(hit)
+
+        # Weather & QB1 OUT context
+        usage_score = 0.50
         def_matchup_score = 0.50
         wind_adj = float(weather.get("wind_adj_pts", 0.0))
+        qb1_out_cnt = sum(1 for t in (away, home) if t in qb1_out_teams)
+        qb_total_pen = -3.5 * qb1_out_cnt
         if market == "totals":
+            eff_delta = wind_adj + qb_total_pen
             if side == "Under":
-                weather_score = clamp(0.50 + (-wind_adj) * 0.14, 0.35, 0.85)
+                weather_score = clamp(0.50 + (-eff_delta) * 0.10, 0.25, 0.85)
             else:
-                weather_score = clamp(0.50 - (-wind_adj) * 0.14, 0.15, 0.65)
+                weather_score = clamp(0.50 - (-eff_delta) * 0.10, 0.15, 0.75)
         else:
+            if player_team in qb1_out_teams:
+                usage_score = 0.36
+            elif opp_team in qb1_out_teams:
+                usage_score = 0.64
             weather_score = 0.50
-        context_note = f"{weather['venue']} {weather['wind_mph']:.0f}mph {weather['temp_f']}F | Opp {opp_tier} Def"
+        qb_note = f" | QB1 Out ({qb_total_pen:+.1f} pt)" if (market == "totals" and qb1_out_cnt > 0) else ""
+        context_note = f"{weather['venue']} {weather['wind_mph']:.0f}mph {weather['temp_f']}F | Opp {opp_tier} Def{qb_note}"
     else:
         stat_col = MARKET_TO_STAT.get(market, "receiving_yards")
         p_rows = history.get("player_games", {}).get(norm_entity, [])
@@ -1225,6 +1384,16 @@ def score_quote_candidate(
             return None
         opp_team = home if player_team == away else away
         player_pos = recent_rows[-1]["position"]
+
+        snaps = history.get("player_snaps", {}).get(norm_entity, [])
+        row_snaps = [float(r["offense_pct"]) for r in recent_rows[-5:] if r.get("offense_pct") is not None]
+        snap_window = snaps[-5:] if snaps else row_snaps
+        avg_snap = (sum(snap_window) / len(snap_window)) if snap_window else 0.65
+        # Require >= 40% average offensive snap share over L5 (or primary QB starter)
+        if snap_window and avg_snap < 0.40:
+            recent_atts = sum(float(r.get("attempts", 0.0)) for r in recent_rows[-3:]) / max(1, len(recent_rows[-3:]))
+            if not (player_pos == "QB" and recent_atts >= 15.0):
+                return None
 
         is_rush = "rush" in market
         tier_key = "rush" if is_rush else "pass"
@@ -1241,13 +1410,11 @@ def score_quote_candidate(
         l5_hits = l10_hits[-5:]
 
         # Usage & FTN charting
-        snaps = history.get("player_snaps", {}).get(norm_entity, [])
-        avg_snap = (sum(snaps[-5:]) / len(snaps[-5:])) if snaps else 0.65
         avg_tgt_sh = sum(r["target_share"] for r in last10[-5:]) / max(1, len(last10[-5:]))
         first2_rate = ftn_usage.get("player_first2_read_rate", {}).get(norm_entity, 0.55)
         oop_rate = ftn_usage.get("team_oop_rate", {}).get(player_team, 0.14)
         box_rate = ftn_usage.get("team_stacked_box_rate", {}).get(opp_team, 0.22)
-        inj_boosts = compute_injury_share_boosts(history.get("player_games", {}), out_players, player_team)
+        inj_boosts = compute_injury_share_boosts(history.get("player_games", {}), out_players, player_team, team_qb1=team_qb1)
         inj_boost = inj_boosts.get(norm_entity, 0.0)
 
         if is_rush:
@@ -1277,19 +1444,20 @@ def score_quote_candidate(
 
         wind_adj = float(weather.get("wind_adj_pts", 0.0))
         if "pass" in market or "rec" in market:
-            delta_w = 0.05 * wind_adj  # negative wind_adj hurts passing Over, helps Under
+            delta_w = 0.05 * wind_adj
             weather_score = clamp(0.50 + (delta_w if side == "Over" else -delta_w), 0.25, 0.78)
         else:
-            delta_w = -0.03 * wind_adj  # wind helps rushing Over slightly
+            delta_w = -0.03 * wind_adj
             weather_score = clamp(0.50 + (delta_w if side == "Over" else -delta_w), 0.30, 0.75)
 
+        qb_tag = " | QB1 Out (-15%)" if (not is_rush and player_team in qb1_out_teams) else ""
         boost_tag = f" +{int(round(inj_boost * 100))}% InjShare" if inj_boost > 0.01 else ""
         if is_rush:
             context_note = f"Snap {int(round(avg_snap*100))}% | Box {int(round(box_rate*100))}% | MissTkl {miss_tkl:.1f}%{boost_tag}"
         elif "pass" in market:
-            context_note = f"OffScript {int(round(oop_rate*100))}% | Def Cmp {cmp_allowed:.1f}% PR {pr_allowed:.0f}"
+            context_note = f"OffScript {int(round(oop_rate*100))}% | Def Cmp {cmp_allowed:.1f}% PR {pr_allowed:.0f}{qb_tag}"
         else:
-            context_note = f"1st/2nd Read {int(round(first2_rate*100))}% | TgtSh {int(round(avg_tgt_sh*100))}% | {ypt:.1f} YPT{boost_tag}"
+            context_note = f"1st/2nd Read {int(round(first2_rate*100))}% | TgtSh {int(round(avg_tgt_sh*100))}% | {ypt:.1f} YPT{boost_tag}{qb_tag}"
 
     # Empirical-Bayes shrunk hit rates (raw percentages kept intact for card display)
     def _shrunk_rate(hits: list[float], prior_p: float) -> tuple[float, float, str]:
@@ -1301,8 +1469,9 @@ def score_quote_candidate(
         return shrunk, round(raw * 100.0, 1), f"{wins}/{len(hits)}"
 
     mkt_imp = float(quote["avg_implied_prob"])
-    l5_score, l5_pct, l5_rec = _shrunk_rate(l5_hits, mkt_imp)
-    l10_score, l10_pct, l10_rec = _shrunk_rate(l10_hits, mkt_imp)
+    devig_imp = float(quote.get("devig_implied_prob") or clamp(mkt_imp / 1.045, 0.01, 0.99))
+    l5_score, l5_pct, l5_rec = _shrunk_rate(l5_hits, devig_imp)
+    l10_score, l10_pct, l10_rec = _shrunk_rate(l10_hits, devig_imp)
     sim_score, sim_pct, sim_rec = _shrunk_rate(sim_hits, l10_score)
 
     # Multi-snapshot line-movement & consensus-vs-best-book score
@@ -1332,9 +1501,9 @@ def score_quote_candidate(
     # Sharp steam early confirms signal, while massive late steam that kills price reduces EV naturally
     line_move_score = clamp(0.50 + 0.45 * imp_move + 1.2 * book_edge, 0.25, 0.85)
 
-    # Center contextual pillars around mkt_imp so longshot alt lines don't inflate toward 50%
+    # Center contextual pillars around devig_imp so tail alt lines don't inflate toward 50%
     def _center_on_market(raw_signal: float) -> float:
-        return clamp(mkt_imp + 0.30 * (raw_signal - 0.50), 0.01, 0.95)
+        return clamp(devig_imp + 0.30 * (raw_signal - 0.50), 0.01, 0.95)
 
     feature_scores = {
         "l5_hit": round(l5_score, 4),
@@ -1347,11 +1516,27 @@ def score_quote_candidate(
     }
 
     weighted_raw = sum(weights.get(k, 0.0) * v for k, v in feature_scores.items())
-    # Shrink toward consensus market implied prob to prevent extreme overconfidence
-    model_prob = clamp(0.65 * weighted_raw + 0.35 * mkt_imp, 0.01, 0.92)
+    # Bayesian market shrinkage: 25%/75% standard markets, 18%/82% alternate markets
+    is_alt = market.endswith("_alternate")
+    model_w = 0.18 if is_alt else 0.25
+    model_prob = clamp(model_w * weighted_raw + (1.0 - model_w) * devig_imp, 0.01, 0.92)
+
+    # Starting QB1 OUT penalties (applied after market blending)
+    if market == "totals":
+        qb_out_cnt = sum(1 for t in (away, home) if t in qb1_out_teams)
+        if qb_out_cnt > 0:
+            shift = 0.08 * qb_out_cnt
+            model_prob = clamp(model_prob - shift if side == "Over" else model_prob + shift, 0.01, 0.92)
+    elif market.startswith("player_") and "rush" not in market and player_team in qb1_out_teams:
+        if side == "Over":
+            model_prob = clamp(model_prob * 0.85, 0.01, 0.92)
+        else:
+            model_prob = clamp(1.0 - (1.0 - model_prob) * 0.85, 0.01, 0.92)
 
     avg_dec = american_to_decimal(quote["avg_american_odds"])
     best_dec = american_to_decimal(quote["best_american_odds"])
+    # Cap single-leg EV at realistic +15.0% market-efficiency bound
+    model_prob = min(model_prob, min(0.92, 1.15 / avg_dec))
     ev_pct = (model_prob * avg_dec - 1.0) * 100.0
     best_ev_pct = (model_prob * best_dec - 1.0) * 100.0
 
@@ -1411,33 +1596,41 @@ def score_quote_candidate(
 def select_top_singles(scored_candidates: list[dict], top_n: int = 5) -> list[dict]:
     """
     Select top N distinct (player/entity or team/market) single bets prioritized by +EV.
-    Filters out extreme longshot lottery ladders (-300 <= avg_odds <= +350, model_prob >= 0.22)
-    and prefers multi-book consensus quotes while avoiding duplicate player/market lines.
+    Restricts candidates to realistic main-line odds [-135, +155], >= 2 books (>= 3 preferred),
+    prioritizes standard markets, and allows at most 1 alternate-market leg.
     """
     playable = [
         c
         for c in scored_candidates
-        if -300 <= int(c["avg_american_odds"]) <= 350 and float(c["model_prob"]) >= 0.22
+        if -135 <= int(c["avg_american_odds"]) <= 155
+        and int(c.get("book_count", len(c.get("books", {})))) >= 2
     ]
-    pool = playable if len(playable) >= top_n else scored_candidates
-    multi_book = [c for c in pool if int(c.get("book_count", len(c.get("books", {})))) >= 2]
-    if len(multi_book) >= top_n:
-        pool = multi_book
+    pool = playable if playable else [c for c in scored_candidates if -135 <= int(c["avg_american_odds"]) <= 155]
+    if not pool:
+        pool = scored_candidates
 
-    ordered = sorted(
-        pool,
-        key=lambda c: (1 if c["ev_pct"] > 0 else 0, c["ev_pct"], c["model_prob"] - c["implied_prob"]),
-        reverse=True,
-    )
+    def _rank_key(c: dict) -> tuple:
+        is_alt = str(c.get("market", "")).endswith("_alternate")
+        bk_cnt = int(c.get("book_count", len(c.get("books", {}))))
+        score = float(c["ev_pct"]) + (0.40 if bk_cnt >= 3 else 0.0) + (1.0 if not is_alt else 0.0)
+        return (1 if c["ev_pct"] > 0 else 0, score, c["model_prob"] - c["implied_prob"])
+
+    ordered = sorted(pool, key=_rank_key, reverse=True)
     selected: list[dict] = []
     seen_player_base_mkt: set[tuple[str, str]] = set()
+    alt_count = 0
     for c in ordered:
+        is_alt = str(c.get("market", "")).endswith("_alternate")
+        if is_alt and alt_count >= 1:
+            continue
         base_mkt = c["market"].replace("_alternate", "")
         key = (normalize_player_name(c["entity"]), base_mkt)
         if key in seen_player_base_mkt:
             continue
         seen_player_base_mkt.add(key)
         selected.append(c)
+        if is_alt:
+            alt_count += 1
         if len(selected) >= top_n:
             break
     return selected
@@ -1467,7 +1660,7 @@ def student_t5_ppf(p: float) -> float:
     return 0.5 * (lo + hi)
 
 
-def _pair_correlation(leg_a: dict, leg_b: dict) -> float:
+def _pair_correlation(leg_a: dict, leg_b: dict, game_total_line: float = 44.0) -> float:
     """Domain-calibrated NFL same-game correlation between two legs."""
     ma = leg_a["market"].replace("_alternate", "")
     mb = leg_b["market"].replace("_alternate", "")
@@ -1486,8 +1679,17 @@ def _pair_correlation(leg_a: dict, leg_b: dict) -> float:
     pair = tuple(sorted((ma, mb)))
     if pair in (("player_pass_yds", "player_reception_yds"), ("player_pass_yds", "player_receptions")):
         base = 0.52 if same_team else 0.14
-    elif pair in (("player_reception_yds", "player_receptions"),):
-        base = 0.72 if leg_a["entity"] == leg_b["entity"] else (0.12 if same_team else 0.08)
+    elif pair in (
+        ("player_reception_yds", "player_receptions"),
+        ("player_reception_yds", "player_reception_yds"),
+        ("player_receptions", "player_receptions"),
+    ):
+        if leg_a["entity"] == leg_b["entity"]:
+            base = 0.72
+        elif same_team:
+            base = -0.12 if game_total_line < 41.5 else 0.06
+        else:
+            base = 0.12
     elif "totals" in pair and ("player_pass_yds" in pair or "player_reception_yds" in pair or "player_receptions" in pair):
         base = 0.38
     elif "totals" in pair and "player_rush_yds" in pair:
@@ -1500,20 +1702,18 @@ def _pair_correlation(leg_a: dict, leg_b: dict) -> float:
         base = -0.12 if same_team else 0.18
     elif pair == ("player_pass_yds", "player_pass_yds"):
         base = 0.24
-    elif pair == ("player_reception_yds", "player_reception_yds"):
-        base = -0.12 if same_team else 0.14
     elif pair == ("spreads", "totals"):
         base = 0.12
 
     return clamp(base * sa * sb, -0.75, 0.75)
 
 
-def build_correlation_matrix(legs: list[dict]) -> np.ndarray:
+def build_correlation_matrix(legs: list[dict], game_total_line: float = 44.0) -> np.ndarray:
     k = len(legs)
     mat = np.eye(k, dtype=np.float64)
     for i in range(k):
         for j in range(i + 1, k):
-            rho = _pair_correlation(legs[i], legs[j])
+            rho = _pair_correlation(legs[i], legs[j], game_total_line=game_total_line)
             mat[i, j] = rho
             mat[j, i] = rho
     # Ensure strict positive semi-definite
@@ -1559,15 +1759,22 @@ def student_t_copula_joint_prob(
     return float(np.mean(hits))
 
 
-def build_optimal_sgp_parlay(singles: list[dict], stake_units: float = 0.25) -> dict | None:
+def build_optimal_sgp_parlay(
+    singles: list[dict],
+    stake_units: float = 0.25,
+    qb1_out_teams: set[str] | None = None,
+    game_total_line: float = 44.0,
+) -> dict | None:
     """
     Evaluate all 2-to-5 leg subsets of the Top 5 singles using 40,000 antithetic
     Student-t(df=5) Copula draws and apply an explicit 15%-22% sportsbook
     correlation deflation haircut to price Est. Avg Book SGP.
+    Never stacks 2+ pass-catcher Overs on an offense playing a backup QB.
     """
     if len(singles) < 2:
         return None
 
+    qb1_out = qb1_out_teams or set()
     best_parlay: dict | None = None
     best_score = -1e9
     k_total = min(5, len(singles))
@@ -1575,7 +1782,18 @@ def build_optimal_sgp_parlay(singles: list[dict], stake_units: float = 0.25) -> 
     for r in range(2, k_total + 1):
         for idxs in itertools.combinations(range(k_total), r):
             legs = [singles[i] for i in idxs]
-            corr = build_correlation_matrix(legs)
+            if qb1_out:
+                rec_over_counts: dict[str, int] = defaultdict(int)
+                for l in legs:
+                    bm = str(l.get("market", "")).replace("_alternate", "")
+                    if bm in ("player_reception_yds", "player_receptions") and l.get("side") == "Over":
+                        tm = str(l.get("team", ""))
+                        if tm in qb1_out:
+                            rec_over_counts[tm] += 1
+                if any(cnt >= 2 for cnt in rec_over_counts.values()):
+                    continue
+
+            corr = build_correlation_matrix(legs, game_total_line=game_total_line)
             model_probs = [float(l["model_prob"]) for l in legs]
             mkt_probs = [float(l["implied_prob"]) for l in legs]
 
@@ -1629,9 +1847,27 @@ def build_optimal_sgp_parlay(singles: list[dict], stake_units: float = 0.25) -> 
 # ---------------------------------------------------------------------------
 
 PRIMETIME_COMMENT_CTA_BEAT = (
-    "Screenshot the full five-leg card and quarter-unit parlay—which leg sells tonight? "
-    "Drop yours in the comments, and run the full Excel model from my channel page."
+    "Screenshot the five-leg card and quarter-unit parlay—which leg sells tonight? "
+    "Drop it in the comments, and run the Excel model from my channel page."
 )
+
+
+def spoken_pick_label(pick_label: str) -> str:
+    """Expand compact card abbreviations into natural spoken words for TTS only."""
+    s = str(pick_label)
+    replacements = [
+        ("Alt Rec Yds", "receiving yards"),
+        ("Rec Yds", "receiving yards"),
+        ("Alt Rush Yds", "rushing yards"),
+        ("Rush Yds", "rushing yards"),
+        ("Alt Pass Yds", "passing yards"),
+        ("Pass Yds", "passing yards"),
+        ("Game Total", "game total"),
+        ("Spread", "spread"),
+    ]
+    for old, new in replacements:
+        s = s.replace(old, new)
+    return s
 
 
 def spotlight_slot_label(reason: str) -> str:
@@ -1667,8 +1903,14 @@ def build_primetime_fallback_segments(payload: dict) -> list[str]:
 
     beats = [beat1]
     for idx, s in enumerate(singles[:5], start=1):
+        ev_val = float(s["ev_pct"])
+        ev_phrase = (
+            f"{int(round(ev_val))} percent edge"
+            if abs(ev_val) >= 1.5
+            else f"{ev_val:.1f} percent edge"
+        )
         beats.append(
-            f"Pick {idx}: {s['pick_label']}, {s['units']:.2f} units, {s['ev_pct']:+.1f} percent EV."
+            f"{spoken_pick_label(s['pick_label'])}, {s['units']:.2f} units, {ev_phrase}."
         )
     while len(beats) < 6:
         beats.append("Live lines scanned across four major US sportsbooks.")
@@ -1740,7 +1982,7 @@ def verify_primetime_narration_segments(segments: object, payload: dict) -> tupl
 
     joined = " ".join(s.strip() for s in segments)
     wc = len(joined.split())
-    if wc < 50 or wc > 125:
+    if wc < 45 or wc > 115:
         return False, f"word count out of range ({wc})"
 
     beat7_lower = segments[6].lower()
@@ -1802,11 +2044,12 @@ def maybe_gemini_primetime_script(payload: dict, fallback_segments: list[str]) -
     }
     prompt = (
         "You are a sharp NFL quantitative betting analyst writing a fast-paced 7-beat YouTube Short voiceover "
-        "(70-100 words total, ~25 seconds spoken, 7 ultra-punchy sentences mapped 1-to-1 to 7 visual cards). "
+        "(72-92 words total, ~28-32 seconds spoken, 7 natural conversational sentences mapped 1-to-1 to 7 visual cards). "
         'Return strict JSON: {"narration_segments": [b1, b2, b3, b4, b5, b6, b7]}.\n'
         "Rules:\n"
         "- Beat 1 (7-10 words): Scroll-stopper matchup hook using full team nicknames, slot_label, and quote_count.\n"
-        "- Beats 2-6 (8-11 words EACH): Single #1 through Single #5 in exact order — pick label, unit stake, and #1 standout stat or +EV%.\n"
+        "- Beats 2-6 (8-12 words EACH): Single #1 through Single #5 in exact order — use natural spoken stat names "
+        "('receiving yards', 'rushing yards', 'passing yards', never 'Alt Rec Yds' or 'E V'), unit stake, and 'X percent edge'.\n"
         f"- Beat 7 MUST be verbatim: \"{PRIMETIME_COMMENT_CTA_BEAT}\"\n"
         "- CRITICAL: Use ONLY numbers present in the verified JSON below (plus integers 1-7). Never invent stats.\n"
         f"Verified Facts JSON: {json.dumps(fact_bundle)}"
@@ -2042,9 +2285,16 @@ def run_engine(
             if new_rem is not None:
                 print(f"[OddsAPI] {gid} ({ckpt}): {len(quotes)} real quotes | x-requests-remaining={new_rem}")
 
+        quotes = attach_devigged_probs(quotes)
         injuries = custom_injuries if custom_injuries is not None else fetch_injuries_and_news(season, week, away, home, offline_demo=offline_demo)
         weather = custom_weather if custom_weather is not None else fetch_kickoff_weather(home, kickoff, offline_demo=offline_demo)
         history = custom_history if custom_history is not None else load_player_history(season, week, {away, home}, offline_demo=offline_demo)
+
+        qb1_out_teams = {
+            tm for tm, qb_norm in history.get("team_qb1", {}).items() if qb_norm in injuries.get("out_players", {})
+        }
+        tot_lines = [float(q["line"]) for q in quotes if q.get("market") == "totals"]
+        game_total_line = tot_lines[0] if tot_lines else (_safe_float(g.get("total_line"), 44.0) or 44.0)
 
         scored: list[dict] = []
         for q in quotes:
@@ -2055,7 +2305,12 @@ def run_engine(
                 scored.append(cand)
 
         top_singles = select_top_singles(scored, top_n=5)
-        parlay = build_optimal_sgp_parlay(top_singles, stake_units=calibration["kelly_sizing"]["parlay_units"])
+        parlay = build_optimal_sgp_parlay(
+            top_singles,
+            stake_units=calibration["kelly_sizing"]["parlay_units"],
+            qb1_out_teams=qb1_out_teams,
+            game_total_line=game_total_line,
+        )
 
         snap_record = {
             "checkpoint": ckpt,
