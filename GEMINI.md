@@ -1,22 +1,26 @@
-# Antigravity Autonomous Workspace Instructions (`GEMINI.md`)
+# Workspace Engineering Rules (`GEMINI.md`)
 
-You are operating inside **Google Antigravity** as Dominic Brooks's deployment agent for his `DominicTheAnalyst` brand (`dominictheanalyst@gmail.com`).
+Technical, quantitative, and media-pipeline invariants for `DominicTheAnalyst/nfl-quant-weekly-radar`.
 
-## Strict Guardrails
-1. **Zero Out-of-Pocket Cost (`$0.00`)**:
-   - Publishing Apify SEO tasks must ONLY call Task creation/update/publish metadata endpoints (or MCP `create-actor-task` / `update-actor-task` / `publish-actor-task`) — do NOT trigger paid test runs of the Actor.
-   - Any GitHub repository with scheduled GitHub Actions MUST be created as **`--public`** inside the **`DominicTheAnalyst`** Free GitHub Organization so runner minutes are unmetered (`$0.00`) and never bill private personal minutes.
-   - Never commit `.agents/`, API tokens, or OAuth secrets to Git.
-2. **Email & Commit Privacy**:
-   - Set local repo `git config user.name "DominicTheAnalyst"` and `git config user.email "dominictheanalyst@users.noreply.github.com"` before committing so `dominicbrooks71499@gmail.com` never appears in public commit metadata.
+## 1. Zero-Cost (`$0.00`) Data, API Throttling & CI Guardrails
+- **Permissive Free Data**: Use open-source `nflverse` CC-BY releases (games, weekly player stats, `snap_counts`, `pbp`, `ftn_charting`, `pfr_advstats`, injuries), NOAA `api.weather.gov` hourly forecasts, and keyless ESPN JSON injury/news feeds.
+- **Dynamic Odds API Budget Throttling**: Track `x-requests-remaining` in `data/odds_budget_state.json`. Include alternate prop ladders only when `x-requests-remaining >= 140`; throttle `open` to `spreads,totals` below `140`; reserve `< 60` strictly for `lock` runs. Never invent a line or price not present in live sportsbook quotes.
+- **Zero-Spend Offline Audits**: Offline previews and backtests must reuse saved snapshots in `data/line_snapshots/` with `0` Odds API calls, `0` YouTube uploads, and no edits to `data/picks_ledger.json` or `data/odds_budget_state.json`.
+- **CI, Metadata & Secret Hygiene**: Keep this repository `--public` in the `DominicTheAnalyst` GitHub Organization for unmetered GitHub Actions minutes; use metadata-only Apify task endpoints (no paid test runs); use unbilled free-tier Gemini API keys via GitHub Secrets; never commit `.agents/`, `.env`, API tokens, or OAuth credentials.
+- **Commit Identity**: Set local `git config user.name "DominicTheAnalyst"` and `git config user.email "dominictheanalyst@users.noreply.github.com"` before committing so no personal email appears in public commit metadata.
 
-## Autonomous Execution Checklist (Run When Asked to Deploy)
-1. **Validate all 8 Apify SEO Task Specs**:
-   - Run `python3 scripts/publish_apify_seo_tasks.py --dry-run` to confirm all 8 tasks and 32 standalone AI FAQs in `data/apify_seo_tasks.json` pass every character limit.
-2. **Publish All 8 SEO Tasks + 32 FAQs to Apify Store (`dominic_the_analyst/nfl-odds-prop-sgp-calculator`)**:
-   - **Preferred Path A (Apify MCP Server in `.agents/mcp_config.json`)**: If the `apify` MCP server (`https://mcp.apify.com?tools=actors,docs,tasks`) is authenticated, iterate through each entry in `data/apify_seo_tasks.json` and call `create-actor-task`, `update-actor-task` (with `datasetView: "overview"`, `inputSchemaFields`, `seoTitle`, `seoDescription`, and `faq`), and `publish-actor-task`.
-   - **Fallback Path B (Direct REST Script)**: Prompt Dominic once in terminal/env for `APIFY_TOKEN` (from Apify Console -> Settings -> Integrations) and execute `APIFY_TOKEN="$APIFY_TOKEN" python3 scripts/publish_apify_seo_tasks.py`.
-3. **Generate Initial Weekly Radar & Deploy Public Organization Repo**:
-   - Run `python3 scripts/generate_weekly_radar.py` so `README.md` and `reports/` start populated with live `nflverse` + `api.weather.gov` stadium data and links to all 8 published Apify task URLs.
-   - Initialize Git, set `user.email` to `dominictheanalyst@users.noreply.github.com`, and use `gh repo create DominicTheAnalyst/nfl-quant-weekly-radar --public --source=. --remote=origin --push` (asking Dominic first if the `DominicTheAnalyst` GitHub Organization hasn't been created yet).
-   - If Dominic provides his unbilled `dominictheanalyst@gmail.com` Google AI Studio `GEMINI_API_KEY`, set it via `gh secret set GEMINI_API_KEY -R DominicTheAnalyst/nfl-quant-weekly-radar`.
+## 2. NFL Quantitative Scoring, Conviction Ranking & Same-Book SGP Invariants
+- **No 0-Target Survivorship Bias**: Left-join `nflverse` `snap_counts` (`offense_snaps >= 1`) as the denominator of active games played so zero-target active games score as `0`, and enforce a `>= 40%` L5 average offensive snap floor (or primary QB starter attempts).
+- **L1 QB Recency & Both-Team Totals**: Check `team_l1_qb` vs season `team_qb1` before applying QB1-out adjustments (`0%` extra haircut if the backup already started `L1`; otherwise cap pre-shrinkage pass/rec multiplier at `-4%` and game-total penalty at `-1.5 pts` only if the total has not already dropped `>= 2.0 pts` from `open`). Compute `totals` and `spreads` `L5` (`x/10`) and `L10` (`x/20`) across both teams combined.
+- **Kneel-Down & Discrete Count Guards**: Exclude QB (`position == "QB"` or in `team_qb1` / `team_l1_qb`) `player_rush_yds` / `player_rush_yds_alternate` Overs when `line <= 2.5`. Use non-negative Negative-Binomial CDFs (`65%` parametric / `35%` Laplace-smoothed empirical blend) on discrete count props (`player_receptions`, etc.), and enforce the Empirical Consistency Gate (`L10 >= 40%` and (`L5 >= 40%` or `L10 >= 50%`)).
+- **Composite Conviction & Diversification**: Apply `35%/65%` main (`25%/75%` alt) Bayesian shrinkage against de-vigged consensus, soft-saturate EV above `10%`, enforce `ev >= -2.5%` (actionable Best-Book EV, odds `[-135, +155]`, main `p >= 50%`, max-1 alt `p >= 47%` & `L10 >= 60%`), and rank by Composite Conviction (`45%` win likelihood & L5/L10/SimDef hit rate, `35%` Best-Book EV with `+EV` tier boost, `20%` book-shopping & `open -> lock` movement). Fill Tier 1 (`exact book_count >= 2`) first, then Tier 2 staggered-line main markets (`>= 2` distinct books), respecting diversification caps (`<=2` same team+market+side, `<=3` same market, `<=3` same-team player props).
+- **Same-Book Dynamic-Haircut SGP**: Price 2–3 leg SGPs on a single real sportsbook carrying all legs via 40,000 antithetic `Student-t(df=5)` Copula draws with correlation-proportional shading `min(0.20, 0.02 + 0.36 * max(0, avg_positive_rho))`, enforcing `copula_hit_prob >= 18%`, `sgp_ev >= -3.5%`, and max `1` receiving leg per `(team, side)`.
+
+## 3. YouTube Shorts Audio, DP Sync & Scheduler Invariants
+- **TTS Audio Pipeline (Never `loudnorm`)**: Apply pitch-preserving `ffmpeg -af atempo=1.14`, then static-gain `clean_pcm_audio()` (`-16 dBFS`, peak cap `29000`, **never `ffmpeg loudnorm`**) with internal dead-air pause compression (`>360ms -> 240ms`, `15ms` half-cosine crossfade), `80ms` cosine fade-out, and `200ms` trailing silence.
+- **DP Midpoint Sync & Safe Cards**: Expand digits/acronyms for syllable weights and align `N-1` scene cuts via global monotonic DP over `>= 140ms` silence valleys snapped to the exact valley midpoint `0.5 * (start_t + end_t)` (`~120ms` margins on compressed pauses). Keep visual cards within mobile-safe bounds (`x = 84..960`, `y = 95..1505`) using `30fps` `zoompan`, display `"{p:.0%} Win • +{ev:.1%} EV"` (`ev >= +0.5%`) or `"{p:.0%} Win • Best Line {book}"` (never negative EV), pass `verify_primetime_narration_segments()`, and upload with `containsSyntheticMedia: True`.
+- **Timezone & Cron Hardening**: Parse `gameday` + `gametime` in `ZoneInfo("America/New_York")` -> UTC, filter `kickoff_utc > now_utc`, run off-peak 30-min cron (`23,53`) with a self-healing `T-115m..T-5m` lock window, and run `git pull --rebase origin main` before pushing `data/`.
+
+## 4. Verification
+- Run `python -m unittest discover -s tests -v` before committing code changes.
+- Validate Apify specs with `python scripts/publish_apify_seo_tasks.py --dry-run` and refresh weekly weather tables with `python scripts/generate_weekly_radar.py`.
