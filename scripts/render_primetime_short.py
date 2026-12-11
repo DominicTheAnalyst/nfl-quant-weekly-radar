@@ -51,6 +51,24 @@ def _format_odds(odds: int) -> str:
     return f"+{odds}" if odds > 0 else f"{odds}"
 
 
+def format_pick_value_badge(model_prob: float, ev_pct: float, best_book: str) -> str:
+    """Display '+EV' badge when ev >= +0.5%, else highlight win probability + Best Line book."""
+    p_frac = float(model_prob)
+    ev_val = float(ev_pct)
+    if ev_val >= 0.5:
+        return f"{p_frac:.0%} Win • +{ev_val:.1f}% EV"
+    return f"{p_frac:.0%} Win • Best Line {best_book}"
+
+
+def format_sgp_value_badge(copula_prob: float, est_ev_pct: float, sgp_book: str) -> str:
+    """Display SGP '+EV' badge when est_ev >= +0.5%, else win probability + Best Line book."""
+    p_frac = float(copula_prob)
+    ev_val = float(est_ev_pct)
+    if ev_val >= 0.5:
+        return f"{p_frac:.0%} Win • +{ev_val:.1f}% EV"
+    return f"{p_frac:.0%} Win • Best Line {sgp_book}"
+
+
 def _draw_header_and_progress(draw: ImageDraw.ImageDraw, payload: dict, step_idx: int, total_steps: int) -> None:
     draw.rectangle([(0, 0), (1080, 18)], fill="#1C2541")
     prog = float(step_idx) / float(max(1, total_steps))
@@ -144,7 +162,7 @@ def render_cover_scene(payload: dict, out_png: Path) -> None:
         names = [str(x).split(" (")[0] for x in out_list[:2]]
         extra = f" (+{len(out_list) - 2})" if len(out_list) > 2 else ""
         inj_tag = f"OUT: {', '.join(names)}{extra}"
-        inj_sub = "QB1 Out (-15% pass/-3.5 pt) • Skill share adjusted"
+        inj_sub = "Injury-adjusted usage & QB recency verified"
         inj_col = "#FF8585"
     else:
         inj_tag = "No Key Skill-Position Out Flags"
@@ -226,17 +244,20 @@ def render_single_pick_scene(payload: dict, pick: dict, pick_num: int, out_png: 
     trend = str(pick.get("price_trend", ""))
     draw.text((inner_l + 20, 1084), trend, fill="#FFFFFF", font=fit_font(draw, trend, inner_w - 40, 30, 18, bold=True))
 
-    # Bottom Highlight: Model Hit % vs Implied % | +EV %
+    # Bottom Highlight: Win % + Positive EV or Best-Line Anchor Badge
     ev_val = float(pick["ev_pct"])
-    bar_bg = "#103537" if ev_val >= 0 else "#3B1826"
-    bar_out = "#00D4AA" if ev_val >= 0 else "#FF6B6B"
-    bar_fg = "#4CE8C8" if ev_val >= 0 else "#FF8585"
+    bar_bg = "#103537" if ev_val >= -2.5 else "#3B1826"
+    bar_out = "#00D4AA" if ev_val >= -2.5 else "#FF6B6B"
+    bar_fg = "#4CE8C8" if ev_val >= -2.5 else "#FF8585"
     draw.rounded_rectangle([(inner_l, 1180), (inner_r, 1388)], radius=20, fill=bar_bg, outline=bar_out, width=3)
     m_pct = float(pick["model_prob"]) * 100.0
     i_pct = float(pick["implied_prob"]) * 100.0
-    ev_line = f"Model {m_pct:.1f}% vs Implied {i_pct:.1f}%  |  {ev_val:+.1f}% EV"
-    draw.text((inner_l + 20, 1226), ev_line, fill=bar_fg, font=fit_font(draw, ev_line, inner_w - 40, 34, 19, bold=True))
-    sub_ev = f"Best-Book Edge: {float(pick.get('best_ev_pct', ev_val)):+.1f}% EV on {pick['best_book']}"
+    ev_line = format_pick_value_badge(float(pick["model_prob"]), ev_val, str(pick["best_book"]))
+    draw.text((inner_l + 20, 1222), ev_line, fill=bar_fg, font=fit_font(draw, ev_line, inner_w - 40, 38, 20, bold=True))
+    if ev_val >= 0.5:
+        sub_ev = f"Model {m_pct:.1f}% vs Implied {i_pct:.1f}%  •  Best Book {pick['best_book']}"
+    else:
+        sub_ev = f"Model {m_pct:.1f}% vs Implied {i_pct:.1f}%  •  Conviction {float(pick.get('conviction_score', 0.0)):.0f}/100"
     draw.text((inner_l + 20, 1300), sub_ev, fill="#E6EEF8", font=fit_font(draw, sub_ev, inner_w - 40, 24, 15, bold=False))
 
     _draw_footer(draw)
@@ -257,7 +278,12 @@ def render_recap_and_sgp_scene(payload: dict, out_png: Path) -> None:
     draw.text((inner_l, 282), "ALL 5 LOCKED SINGLES (AVG BOOK PRICE)", fill="#00D4AA", font=fit_font(draw, "ALL 5 LOCKED SINGLES (AVG BOOK PRICE)", inner_w, 25, 16, bold=True))
     y_s = 334
     for idx, s in enumerate(payload.get("singles", [])[:5], start=1):
-        txt = f"#{idx} {s['pick_label']}  •  {s['units']:.2f}u @ {_format_odds(s['avg_american_odds'])} ({s['ev_pct']:+.1f}% EV)"
+        s_ev = float(s["ev_pct"])
+        if s_ev >= 0.5:
+            tag = f"{float(s['model_prob']):.0%} Win • +{s_ev:.1f}% EV"
+        else:
+            tag = f"{float(s['model_prob']):.0%} Win • {s['best_book']}"
+        txt = f"#{idx} {s['pick_label']}  •  {s['units']:.2f}u @ {_format_odds(s['avg_american_odds'])} ({tag})"
         draw.text((inner_l, y_s), txt, fill="#FFFFFF", font=fit_font(draw, txt, inner_w, 24, 15, bold=False))
         y_s += 78
 
@@ -267,14 +293,17 @@ def render_recap_and_sgp_scene(payload: dict, out_png: Path) -> None:
     if parlay:
         hdr = f"{parlay['units']:.2f}u  {parlay['pricing_label'].upper()} ({parlay['leg_count']} LEGS)"
         draw.text((inner_l, 820), hdr, fill="#4CE8C8", font=fit_font(draw, hdr, inner_w, 28, 17, bold=True))
-        odds_line = f"Est. Odds {_format_odds(parlay['est_book_american_odds'])}  •  Copula Hit {parlay['copula_model_prob']*100:.1f}%  •  {parlay['haircut_pct']:.0f}% Haircut"
+        odds_line = f"Est. Odds {_format_odds(parlay['est_book_american_odds'])}  •  {parlay['haircut_pct']:.0f}% Corr. Haircut"
         draw.text((inner_l, 870), odds_line, fill="#FFFFFF", font=fit_font(draw, odds_line, inner_w, 26, 16, bold=True))
         y_l = 930
         for leg in parlay.get("legs", [])[:5]:
-            l_txt = f"• {leg['pick_label']} ({_format_odds(leg['avg_american_odds'])})"
+            leg_odds = int(leg.get("book_american_odds", leg["avg_american_odds"]))
+            l_txt = f"• {leg['pick_label']} ({_format_odds(leg_odds)})"
             draw.text((inner_l, y_l), l_txt, fill="#D8E2DC", font=fit_font(draw, l_txt, inner_w, 24, 15, bold=False))
             y_l += 54
-        ev_sgp = f"40,000 Antithetic Student-t(df=5) Draws  |  Est. {parlay['est_ev_pct']:+.1f}% EV"
+        sgp_book = str(parlay.get("sgp_book") or parlay.get("pricing_label", "Avg Book").replace(" SGP", ""))
+        sgp_badge = format_sgp_value_badge(float(parlay["copula_model_prob"]), float(parlay["est_ev_pct"]), sgp_book)
+        ev_sgp = f"40k Student-t(df=5)  |  {sgp_badge}"
         draw.text((inner_l, 1214), ev_sgp, fill="#FFD166", font=fit_font(draw, ev_sgp, inner_w, 23, 14, bold=True))
     else:
         draw.text((inner_l, 960), "No SGP cleared correlation/hit-rate filter tonight.", fill="#A9BCD0", font=fit_font(draw, "No SGP cleared correlation/hit-rate filter tonight.", inner_w, 26, 16, bold=False))

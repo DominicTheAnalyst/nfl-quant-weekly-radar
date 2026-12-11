@@ -1337,6 +1337,57 @@ def soft_saturate_ev(raw_ev_pct: float) -> float:
     return 10.0 + 4.0 * math.tanh((raw_ev_pct - 10.0) / 6.0)
 
 
+def compute_conviction_score(cand: dict) -> float:
+    """
+    Composite bettor-utility conviction score (0..100):
+      - 45% Win Likelihood & Hit Consistency (0.60*p + 0.25*L10 + 0.15*L5 + SimDef bonus)
+      - 35% Actionable Best-Book EV (with +EV tier boost when ev > 0)
+      - 20% Line Value & Movement (book-shopping edge + favorable open->lock movement + liquidity)
+    """
+    p = float(cand.get("model_prob", 0.50))
+    l10 = float(cand.get("l10_pct", p * 100.0)) / 100.0
+    l5 = float(cand.get("l5_pct", l10 * 100.0)) / 100.0
+    hit_raw = 0.60 * p + 0.25 * l10 + 0.15 * l5
+
+    sim_games = cand.get("sim_def_games")
+    if sim_games is None:
+        rec = str(cand.get("sim_def_record", "0/0"))
+        try:
+            sim_games = int(rec.split("/")[-1])
+        except Exception:
+            sim_games = 0
+    else:
+        sim_games = int(sim_games)
+    sim_rate = float(cand.get("sim_def_pct", 0.0)) / 100.0
+    if sim_games >= 2 and sim_rate >= 0.60:
+        sim_bonus = 0.03 + 0.03 * min(1.0, (sim_rate - 0.60) / 0.40)
+    else:
+        sim_bonus = 0.0
+    hit_norm = clamp((hit_raw + sim_bonus - 0.45) / 0.40, 0.0, 1.0)
+
+    ev = float(cand.get("ev_pct", 0.0)) / 100.0
+    ev_base = clamp((ev + 0.025) / 0.145, 0.0, 1.0)
+    ev_norm = clamp(ev_base + (0.12 if ev > 0.0 else 0.0), 0.0, 1.0)
+
+    is_alt = str(cand.get("market", "")).endswith("_alternate")
+    avg_odds = int(cand.get("avg_american_odds", -110))
+    best_odds = int(cand.get("best_american_odds", avg_odds))
+    avg_dec = american_to_decimal(avg_odds)
+    best_dec_raw = american_to_decimal(best_odds)
+    eff_best_dec = min(best_dec_raw, avg_dec * 1.12) if is_alt else best_dec_raw
+    shop_edge = max(0.0, eff_best_dec - avg_dec)
+    shop_norm = clamp(shop_edge / 0.15, 0.0, 1.0)
+
+    imp_now = float(cand.get("implied_prob", 0.50))
+    imp_open = float(cand.get("open_implied_prob", imp_now))
+    imp_move = imp_now - imp_open
+    move_norm = clamp(0.50 + (imp_move / 0.06) * 0.50, 0.0, 1.0)
+    liq_bonus = 0.08 if int(cand.get("book_count", len(cand.get("books", {})))) >= 3 else 0.0
+    value_norm = clamp(0.55 * shop_norm + 0.45 * move_norm + liq_bonus, 0.0, 1.0)
+
+    return round(100.0 * (0.45 * hit_norm + 0.35 * ev_norm + 0.20 * value_norm), 2)
+
+
 def score_quote_candidate(
     quote: dict,
     game: dict,
@@ -1650,23 +1701,25 @@ def score_quote_candidate(
         else:
             weighted_raw = clamp(1.0 - (1.0 - weighted_raw) * 0.96, 0.01, 0.95)
 
-    # Tighter Bayesian market shrinkage: 20%/80% standard markets, 15%/85% alternate markets
+    # Bayesian market shrinkage: 35%/65% standard markets, 25%/75% alternate markets
     is_alt = market.endswith("_alternate")
-    model_w = 0.15 if is_alt else 0.20
+    model_w = 0.25 if is_alt else 0.35
     model_prob = clamp(model_w * weighted_raw + (1.0 - model_w) * devig_imp, 0.01, 0.92)
 
     avg_dec = american_to_decimal(quote["avg_american_odds"])
-    best_dec = american_to_decimal(quote["best_american_odds"])
-    raw_ev_pct = (model_prob * avg_dec - 1.0) * 100.0
+    best_dec_raw = american_to_decimal(quote["best_american_odds"])
+    eff_best_dec = min(best_dec_raw, avg_dec * 1.12) if is_alt else best_dec_raw
+    raw_ev_pct = (model_prob * eff_best_dec - 1.0) * 100.0
     if raw_ev_pct > 10.0:
         ev_pct = soft_saturate_ev(raw_ev_pct)
-        model_prob = clamp((1.0 + ev_pct / 100.0) / avg_dec, 0.01, 0.92)
+        model_prob = clamp((1.0 + ev_pct / 100.0) / eff_best_dec, 0.01, 0.92)
     else:
         ev_pct = raw_ev_pct
-    best_ev_pct = (model_prob * best_dec - 1.0) * 100.0
+    ev_vs_avg = soft_saturate_ev((model_prob * avg_dec - 1.0) * 100.0)
+    best_ev_pct = ev_pct
 
-    # Quarter-Kelly sizing (0.50u to 1.50u) on official Avg Odds
-    b = avg_dec - 1.0
+    # Quarter-Kelly sizing (0.50u to 1.50u) using actionable best-book decimal odds
+    b = eff_best_dec - 1.0
     full_kelly = max(0.0, (model_prob * b - (1.0 - model_prob)) / b) if b > 0 else 0.0
     quarter_kelly_units = clamp(round((0.25 * full_kelly * 25.0) * 20.0) / 20.0, 0.50, 1.50)
 
@@ -1683,7 +1736,7 @@ def score_quote_candidate(
         else f"Live {format_american(quote['avg_american_odds'])} ({quote['book_count']} books)"
     )
 
-    return {
+    cand = {
         "pick_id": f"{market}|{entity}|{side}|{line:g}",
         "market": market,
         "entity": entity,
@@ -1703,47 +1756,66 @@ def score_quote_candidate(
         "model_prob": round(model_prob, 5),
         "ev_pct": round(ev_pct, 2),
         "best_ev_pct": round(best_ev_pct, 2),
+        "ev_vs_avg": round(ev_vs_avg, 2),
         "l5_pct": l5_pct,
         "l5_record": l5_rec,
         "l10_pct": l10_pct,
         "l10_record": l10_rec,
         "sim_def_pct": sim_pct,
         "sim_def_record": sim_rec,
+        "sim_def_games": len(sim_hits),
         "sim_def_tier": sim_tier_label,
         "context_note": context_note,
         "open_american_odds": int(open_odds),
         "open_implied_prob": round(open_imp, 5),
         "price_trend": trend_str,
         "feature_scores": feature_scores,
+        "conviction_score": 0.0,
     }
+    cand["conviction_score"] = compute_conviction_score(cand)
+    return cand
 
 
 def select_top_singles(scored_candidates: list[dict], top_n: int = 5) -> list[dict]:
     """
-    Select top N distinct (player/entity or team/market) single bets prioritized by +EV.
-    Restricts candidates to realistic main-line odds [-135, +155], >= 2 books (>= 3 preferred),
-    allows at most 1 alternate-market leg, and enforces portfolio diversification:
-      - Max 2 picks sharing (team, market_key, direction)
-      - Max 3 picks sharing market_key
-      - Max 3 player-prop picks from the same team
+    Select top N distinct single bets ranked by composite bettor-utility conviction_score.
+    Enforces hard guardrails:
+      - Avg odds in [-135, +155]
+      - Actionable EV >= -2.5% (never falls back to bad-price traps)
+      - Main lines: model_prob >= 0.50; Alternate lines: model_prob >= 0.47 and l10_pct >= 60.0
+      - Book count >= 2 preferred (falls back to >= 1 only if no >= 2 candidates qualify)
+      - At most 1 alternate-market leg
+      - Diversification caps: <=2 same (team, mkt, side), <=3 same mkt, <=3 same-team player props
     """
-    playable = [
-        c
-        for c in scored_candidates
-        if -135 <= int(c["avg_american_odds"]) <= 155
-        and int(c.get("book_count", len(c.get("books", {})))) >= 2
-    ]
-    pool = playable if playable else [c for c in scored_candidates if -135 <= int(c["avg_american_odds"]) <= 155]
-    if not pool:
-        pool = scored_candidates
-
-    def _rank_key(c: dict) -> tuple:
+    def _passes_hard_floors(c: dict) -> bool:
+        odds = int(c["avg_american_odds"])
+        if not (-135 <= odds <= 155):
+            return False
+        if float(c["ev_pct"]) < -2.5:
+            return False
         is_alt = str(c.get("market", "")).endswith("_alternate")
-        bk_cnt = int(c.get("book_count", len(c.get("books", {}))))
-        score = float(c["ev_pct"]) + (0.40 if bk_cnt >= 3 else 0.0) + (1.0 if not is_alt else 0.0)
-        return (1 if c["ev_pct"] > 0 else 0, score, c["model_prob"] - c["implied_prob"])
+        p_shrunk = float(c["model_prob"])
+        if is_alt:
+            return p_shrunk >= 0.47 and float(c.get("l10_pct", 0.0)) >= 60.0
+        return p_shrunk >= 0.50
 
-    ordered = sorted(pool, key=_rank_key, reverse=True)
+    qualified = [c for c in scored_candidates if _passes_hard_floors(c)]
+    playable = [c for c in qualified if int(c.get("book_count", len(c.get("books", {})))) >= 2]
+    pool = playable if playable else qualified
+    if not pool:
+        return []
+
+    enriched: list[dict] = []
+    for c in pool:
+        c_copy = dict(c)
+        c_copy["conviction_score"] = compute_conviction_score(c_copy)
+        enriched.append(c_copy)
+
+    ordered = sorted(
+        enriched,
+        key=lambda c: (float(c["conviction_score"]), float(c["ev_pct"]), float(c["model_prob"])),
+        reverse=True,
+    )
     selected: list[dict] = []
     seen_player_base_mkt: set[tuple[str, str]] = set()
     alt_count = 0
@@ -1921,10 +1993,11 @@ def build_optimal_sgp_parlay(
     game_total_line: float = 44.0,
 ) -> dict | None:
     """
-    Evaluate all 2-to-5 leg subsets of the Top 5 singles using 40,000 antithetic
-    Student-t(df=5) Copula draws and apply an explicit 15%-22% sportsbook
-    correlation deflation haircut to price Est. Avg Book SGP.
-    Never stacks 2+ pass-catcher Overs on an offense playing a backup QB.
+    Evaluate candidate 2-to-3 leg subsets of the Top 5 singles using 40,000 antithetic
+    Student-t(df=5) Copula draws, priced on a single real sportsbook carrying all legs
+    (fallback to Avg Book only when no single book carries all legs).
+    Applies correlation-proportional shading: haircut = min(0.20, 0.02 + 0.36 * max(0, avg_positive_rho)).
+    Enforces copula_hit_prob >= 0.18 and sgp_ev >= -3.5%, ranked by 0.55*hit_norm + 0.45*ev_norm.
     """
     if len(singles) < 2:
         return None
@@ -1933,8 +2006,9 @@ def build_optimal_sgp_parlay(
     best_parlay: dict | None = None
     best_score = -1e9
     k_total = min(5, len(singles))
+    preferred_books = ["FanDuel", "DraftKings", "BetMGM", "Caesars"]
 
-    for r in range(2, k_total + 1):
+    for r in range(2, min(3, k_total) + 1):
         for idxs in itertools.combinations(range(k_total), r):
             legs = [singles[i] for i in idxs]
             # Max 1 receiving leg (player_receptions / player_reception_yds) per (team, direction)
@@ -1959,26 +2033,58 @@ def build_optimal_sgp_parlay(
 
             corr = build_correlation_matrix(legs, game_total_line=game_total_line)
             model_probs = [float(l["model_prob"]) for l in legs]
-            mkt_probs = [float(l["implied_prob"]) for l in legs]
+
+            # Find all real sportsbooks carrying all r legs
+            extra_books = [
+                bk for bk in (legs[0].get("books") or {}).keys() if bk not in preferred_books
+            ]
+            candidate_books = preferred_books + extra_books
+            common_books = [
+                bk for bk in candidate_books if all(bk in (l.get("books") or {}) for l in legs)
+            ]
+
+            if common_books:
+                sgp_book = max(
+                    common_books,
+                    key=lambda bk: math.prod(american_to_decimal(int(l["books"][bk])) for l in legs),
+                )
+                mkt_probs = [american_to_implied(int(l["books"][sgp_book])) for l in legs]
+                pricing_label = f"{sgp_book} SGP"
+                leg_book_odds = [int(l["books"][sgp_book]) for l in legs]
+            else:
+                sgp_book = "Avg Book"
+                mkt_probs = [float(l["implied_prob"]) for l in legs]
+                pricing_label = "Est. Avg Book SGP"
+                leg_book_odds = [int(l["avg_american_odds"]) for l in legs]
 
             joint_model = student_t_copula_joint_prob(model_probs, corr, df=5, n_draws=40000, seed=42 + r * 100 + sum(idxs))
             joint_mkt = student_t_copula_joint_prob(mkt_probs, corr, df=5, n_draws=40000, seed=1042 + r * 100 + sum(idxs))
-            if joint_model < 0.08:
+            if joint_model < 0.18:
                 continue
 
-            pair_rhos = [abs(corr[i, j]) for i in range(r) for j in range(i + 1, r)]
-            mean_abs_rho = sum(pair_rhos) / max(1, len(pair_rhos))
-            haircut = clamp(0.15 + 0.02 * (r - 2) + (0.015 if mean_abs_rho >= 0.25 else 0.0), 0.15, 0.22)
+            pair_rhos = [float(corr[i, j]) for i in range(r) for j in range(i + 1, r)]
+            avg_positive_rho = sum(max(0.0, rho) for rho in pair_rhos) / max(1, len(pair_rhos))
+            haircut = min(0.20, 0.02 + 0.36 * max(0.0, avg_positive_rho))
 
             est_book_dec = max(1.10, (1.0 / max(1e-6, joint_mkt)) * (1.0 - haircut))
             est_book_odds = decimal_to_american(est_book_dec)
             est_ev_pct = (joint_model * est_book_dec - 1.0) * 100.0
-            score = est_ev_pct + (0.5 if r in (2, 3) else 0.0)
+            if est_ev_pct < -3.5:
+                continue
 
-            if score > best_score:
-                best_score = score
+            copula_hit_prob_norm = clamp((joint_model - 0.18) / 0.27, 0.0, 1.0)
+            sgp_ev_norm = clamp(
+                (est_ev_pct / 100.0 + 0.035) / 0.135 + (0.10 if est_ev_pct > 0.0 else 0.0),
+                0.0,
+                1.0,
+            )
+            rank_score = 0.55 * copula_hit_prob_norm + 0.45 * sgp_ev_norm
+
+            if rank_score > best_score:
+                best_score = rank_score
                 best_parlay = {
-                    "label": f"{r}-Leg Est. Avg Book SGP",
+                    "label": f"{r}-Leg {pricing_label}",
+                    "sgp_book": sgp_book,
                     "leg_count": r,
                     "legs": [
                         {
@@ -1989,8 +2095,9 @@ def build_optimal_sgp_parlay(
                             "side": l["side"],
                             "line": l["line"],
                             "avg_american_odds": l["avg_american_odds"],
+                            "book_american_odds": leg_book_odds[idx_l],
                         }
-                        for l in legs
+                        for idx_l, l in enumerate(legs)
                     ],
                     "units": round(stake_units, 2),
                     "copula_df": 5,
@@ -2001,7 +2108,8 @@ def build_optimal_sgp_parlay(
                     "est_book_decimal": round(est_book_dec, 3),
                     "est_book_american_odds": int(est_book_odds),
                     "est_ev_pct": round(est_ev_pct, 2),
-                    "pricing_label": "Est. Avg Book SGP",
+                    "pricing_label": pricing_label,
+                    "sgp_rank_score": round(rank_score * 100.0, 2),
                 }
     return best_parlay
 
@@ -2067,15 +2175,21 @@ def build_primetime_fallback_segments(payload: dict) -> list[str]:
 
     beats = [beat1]
     for idx, s in enumerate(singles[:5], start=1):
+        win_pct_i = int(round(float(s["model_prob"]) * 100.0))
         ev_val = float(s["ev_pct"])
-        ev_phrase = (
-            f"{int(round(ev_val))} percent edge"
-            if abs(ev_val) >= 1.5
-            else f"{ev_val:.1f} percent edge"
-        )
-        beats.append(
-            f"{spoken_pick_label(s['pick_label'])}, {s['units']:.2f} units, {ev_phrase}."
-        )
+        if ev_val >= 0.5:
+            ev_phrase = (
+                f"{int(round(ev_val))} percent edge"
+                if ev_val >= 1.5
+                else f"{ev_val:.1f} percent edge"
+            )
+            beats.append(
+                f"{spoken_pick_label(s['pick_label'])}, {s['units']:.2f} units, {win_pct_i} percent win and {ev_phrase}."
+            )
+        else:
+            beats.append(
+                f"{spoken_pick_label(s['pick_label'])}, {s['units']:.2f} units, {win_pct_i} percent win on {s['best_book']}."
+            )
     while len(beats) < 6:
         beats.append("Live lines scanned across four major US sportsbooks.")
 
@@ -2108,7 +2222,8 @@ def build_primetime_allowed_numbers(payload: dict) -> set[float]:
     for s in payload.get("singles", []):
         for k in (
             "line", "units", "l5_pct", "l10_pct", "sim_def_pct", "ev_pct",
-            "best_ev_pct", "avg_american_odds", "best_american_odds", "open_american_odds",
+            "best_ev_pct", "ev_vs_avg", "conviction_score",
+            "avg_american_odds", "best_american_odds", "open_american_odds",
         ):
             if s.get(k) is not None:
                 val = abs(float(s[k]))
@@ -2130,6 +2245,11 @@ def build_primetime_allowed_numbers(payload: dict) -> set[float]:
                 val = abs(float(parlay[k]))
                 allowed.add(val)
                 allowed.add(round(val, 1))
+                allowed.add(round(val, 0))
+        for leg in parlay.get("legs", []):
+            if leg.get("book_american_odds") is not None:
+                val = abs(float(leg["book_american_odds"]))
+                allowed.add(val)
                 allowed.add(round(val, 0))
         if parlay.get("copula_model_prob") is not None:
             pct = float(parlay["copula_model_prob"]) * 100.0
@@ -2200,6 +2320,7 @@ def maybe_gemini_primetime_script(payload: dict, fallback_segments: list[str]) -
                 "l5_pct": round(s["l5_pct"], 0),
                 "l10_pct": round(s["l10_pct"], 0),
                 "sim_def_pct": round(s["sim_def_pct"], 0),
+                "model_prob_pct": int(round(float(s["model_prob"]) * 100.0)),
                 "ev_pct": s["ev_pct"],
             }
             for s in payload["singles"][:5]
@@ -2208,12 +2329,13 @@ def maybe_gemini_primetime_script(payload: dict, fallback_segments: list[str]) -
     }
     prompt = (
         "You are a sharp NFL quantitative betting analyst writing a fast-paced 7-beat YouTube Short voiceover "
-        "(72-92 words total, ~28-32 seconds spoken, 7 natural conversational sentences mapped 1-to-1 to 7 visual cards). "
+        "(72-96 words total, ~30-35 seconds spoken, 7 natural conversational sentences mapped 1-to-1 to 7 visual cards). "
         'Return strict JSON: {"narration_segments": [b1, b2, b3, b4, b5, b6, b7]}.\n'
         "Rules:\n"
         "- Beat 1 (7-10 words): Scroll-stopper matchup hook using full team nicknames, slot_label, and quote_count.\n"
-        "- Beats 2-6 (8-12 words EACH): Single #1 through Single #5 in exact order — use natural spoken stat names "
-        "('receiving yards', 'rushing yards', 'passing yards', never 'Alt Rec Yds' or 'E V'), unit stake, and 'X percent edge'.\n"
+        "- Beats 2-6 (9-13 words EACH): Single #1 through Single #5 in exact order — use natural spoken stat names "
+        "('receiving yards', 'rushing yards', 'passing yards', never 'Alt Rec Yds' or 'E V'), unit stake, and "
+        "model_prob_pct win probability plus 'X percent edge' when ev_pct >= 0.5, or 'best line <best_book>' (NEVER speak negative EV) when ev_pct < 0.5.\n"
         f"- Beat 7 MUST be verbatim: \"{PRIMETIME_COMMENT_CTA_BEAT}\"\n"
         "- CRITICAL: Use ONLY numbers present in the verified JSON below (plus integers 1-7). Never invent stats.\n"
         f"Verified Facts JSON: {json.dumps(fact_bundle)}"

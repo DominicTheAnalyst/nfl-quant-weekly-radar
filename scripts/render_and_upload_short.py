@@ -257,8 +257,73 @@ def render_scenes(payload: dict, reports_dir: Path) -> list[Path]:
     return paths
 
 
+def _compress_long_pauses(
+    scaled: list[float],
+    sample_rate: int,
+    max_pause_sec: float = 0.360,
+    target_pause_sec: float = 0.240,
+    xfade_sec: float = 0.015,
+) -> list[float]:
+    """Compress internal low-RMS silent pauses longer than 360ms down to 240ms with a 15ms crossfade."""
+    n = len(scaled)
+    step = max(1, int(round(0.010 * sample_rate)))  # 10ms frames
+    if n < step * 4:
+        return scaled
+
+    frame_rms: list[float] = []
+    for idx in range(0, n, step):
+        chunk = scaled[idx : min(n, idx + step)]
+        frame_rms.append(math.sqrt(sum(x * x for x in chunk) / max(1, len(chunk))))
+
+    voiced = sorted(r for r in frame_rms if r > 150.0)
+    p90_rms = voiced[int(0.90 * (len(voiced) - 1))] if voiced else max(frame_rms, default=0.0)
+    sil_thresh = max(250.0, 0.06 * p90_rms)
+
+    voiced_indices = [i for i, r in enumerate(frame_rms) if r > sil_thresh]
+    if len(voiced_indices) < 2:
+        return scaled
+    first_v, last_v = voiced_indices[0], voiced_indices[-1]
+    if first_v >= last_v:
+        return scaled
+
+    max_pause_samples = int(round(max_pause_sec * sample_rate))
+    target_len = int(round(target_pause_sec * sample_rate))
+    xfade_len = min(target_len // 2, int(round(xfade_sec * sample_rate)))
+
+    out: list[float] = []
+    cursor = 0
+    i = first_v
+    while i <= last_v:
+        if frame_rms[i] <= sil_thresh:
+            j = i
+            while j <= last_v and frame_rms[j] <= sil_thresh:
+                j += 1
+            s_idx = i * step
+            e_idx = min(n, j * step)
+            if (e_idx - s_idx) > max_pause_samples:
+                if s_idx > cursor:
+                    out.extend(scaled[cursor:s_idx])
+                head_len = (target_len + xfade_len) // 2
+                tail_len = target_len + xfade_len - head_len
+                head = scaled[s_idx : s_idx + head_len]
+                tail = scaled[e_idx - tail_len : e_idx]
+                out.extend(head[: head_len - xfade_len])
+                for k in range(xfade_len):
+                    w = 0.5 * (1.0 - math.cos(math.pi * (k + 0.5) / max(1, xfade_len)))
+                    out.append(head[head_len - xfade_len + k] * (1.0 - w) + tail[k] * w)
+                out.extend(tail[xfade_len:])
+                cursor = e_idx
+            i = j
+        else:
+            i += 1
+
+    if cursor < n:
+        out.extend(scaled[cursor:n])
+    return out
+
+
 def clean_pcm_audio(pcm_bytes: bytes, sample_rate: int = TTS_SAMPLE_RATE) -> bytes:
-    """Strip DC offset, trim trailing vocoder noise, normalize speech RMS to -16 dBFS, cosine fade-out, and pad 200ms silence."""
+    """Strip DC offset, trim trailing vocoder noise, normalize speech RMS to -16 dBFS, compress >360ms pauses to 240ms, cosine fade-out, and pad 200ms silence."""
     samples = array("h")
     samples.frombytes(pcm_bytes[: len(pcm_bytes) - (len(pcm_bytes) % 2)])
     if not samples:
@@ -305,6 +370,7 @@ def clean_pcm_audio(pcm_bytes: bytes, sample_rate: int = TTS_SAMPLE_RATE) -> byt
         gain = 29000.0 / peak
 
     scaled = [x * gain for x in trimmed]
+    scaled = _compress_long_pauses(scaled, sample_rate=sample_rate)
 
     # Smooth 80ms cosine fade-out to exact 0
     fade_len = min(len(scaled), int(round(0.080 * sample_rate)))

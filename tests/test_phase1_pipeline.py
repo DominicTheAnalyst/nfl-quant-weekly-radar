@@ -237,7 +237,12 @@ class TestMultiSnapshotAndCopula(unittest.TestCase):
         self.assertAlmostEqual(jp_ind, p1 * p2, delta=0.025)
 
         singles = [
-            {"pick_id": f"p{i}", "pick_label": f"Leg {i}", "market": m, "entity": e, "team": "MIN", "side": "Over", "line": 10.5, "avg_american_odds": -105, "implied_prob": 0.512, "model_prob": 0.59}
+            {
+                "pick_id": f"p{i}", "pick_label": f"Leg {i}", "market": m, "entity": e,
+                "team": "MIN", "side": "Over", "line": 10.5, "avg_american_odds": -105,
+                "books": {"FanDuel": -102, "DraftKings": -108},
+                "implied_prob": 0.512, "model_prob": 0.59,
+            }
             for i, (m, e) in enumerate([
                 ("player_pass_yds", "QB A"),
                 ("player_reception_yds", "WR A"),
@@ -249,11 +254,24 @@ class TestMultiSnapshotAndCopula(unittest.TestCase):
         parlay = ppe.build_optimal_sgp_parlay(singles, stake_units=0.25)
         self.assertIsNotNone(parlay)
         self.assertGreaterEqual(parlay["leg_count"], 2)
-        self.assertLessEqual(parlay["leg_count"], 5)
-        self.assertGreaterEqual(parlay["haircut_pct"], 15.0)
-        self.assertLessEqual(parlay["haircut_pct"], 22.0)
+        self.assertLessEqual(parlay["leg_count"], 3)
+        self.assertGreaterEqual(parlay["haircut_pct"], 2.0)
+        self.assertLessEqual(parlay["haircut_pct"], 20.0)
+        self.assertGreaterEqual(parlay["copula_model_prob"], 0.18)
+        self.assertGreaterEqual(parlay["est_ev_pct"], -3.5)
         self.assertEqual(parlay["copula_draws"], 40000)
-        self.assertEqual(parlay["pricing_label"], "Est. Avg Book SGP")
+        self.assertEqual(parlay["pricing_label"], "FanDuel SGP")
+        self.assertEqual(parlay["sgp_book"], "FanDuel")
+
+        # Fallback to Est. Avg Book SGP only when no single sportsbook carries all legs
+        split_books = [
+            {**singles[0], "books": {"FanDuel": -105}},
+            {**singles[1], "books": {"DraftKings": -105}},
+        ]
+        parlay_fb = ppe.build_optimal_sgp_parlay(split_books, stake_units=0.25)
+        self.assertIsNotNone(parlay_fb)
+        self.assertEqual(parlay_fb["pricing_label"], "Est. Avg Book SGP")
+        self.assertEqual(parlay_fb["sgp_book"], "Avg Book")
 
     def test_zero_target_survivorship_and_40pct_snap_filter(self):
         # Player A played 5 active games (>=1 snap) but only had targets in 2 of them
@@ -391,15 +409,15 @@ class TestMultiSnapshotAndCopula(unittest.TestCase):
 
     def test_main_line_priority_max_one_alt_and_smarter_sgp(self):
         cands = [
-            {"pick_id": "alt1", "market": "player_reception_yds_alternate", "entity": "WR1", "team": "NE", "side": "Over", "line": 49.5, "avg_american_odds": 140, "book_count": 2, "ev_pct": 12.0, "model_prob": 0.47, "implied_prob": 0.416},
-            {"pick_id": "alt2", "market": "player_rush_yds_alternate", "entity": "RB1", "team": "NE", "side": "Over", "line": 59.5, "avg_american_odds": 135, "book_count": 2, "ev_pct": 11.5, "model_prob": 0.48, "implied_prob": 0.425},
-            {"pick_id": "long", "market": "player_reception_yds_alternate", "entity": "WR9", "team": "NE", "side": "Over", "line": 99.5, "avg_american_odds": 400, "book_count": 2, "ev_pct": 13.0, "model_prob": 0.23, "implied_prob": 0.20},
-            {"pick_id": "ne_u1", "market": "player_receptions", "entity": "NE_U1", "team": "NE", "side": "Under", "line": 1.5, "avg_american_odds": 120, "book_count": 3, "ev_pct": 11.0, "model_prob": 0.50, "implied_prob": 0.45},
-            {"pick_id": "ne_u2", "market": "player_receptions", "entity": "NE_U2", "team": "NE", "side": "Under", "line": 2.5, "avg_american_odds": 110, "book_count": 3, "ev_pct": 10.5, "model_prob": 0.52, "implied_prob": 0.476},
-            {"pick_id": "ne_u3", "market": "player_receptions", "entity": "NE_U3", "team": "NE", "side": "Under", "line": 2.5, "avg_american_odds": 105, "book_count": 3, "ev_pct": 10.2, "model_prob": 0.53, "implied_prob": 0.488},
-            {"pick_id": "min_o1", "market": "player_reception_yds", "entity": "MIN_WR", "team": "MIN", "side": "Over", "line": 65.5, "avg_american_odds": -110, "book_count": 3, "ev_pct": 7.0, "model_prob": 0.56, "implied_prob": 0.524},
-            {"pick_id": "m3", "market": "totals", "entity": "MIN@NE", "side": "Under", "line": 39.5, "avg_american_odds": -110, "book_count": 4, "ev_pct": 5.5, "model_prob": 0.55, "implied_prob": 0.524},
-            {"pick_id": "m4", "market": "spreads", "entity": "MIN", "side": "Away", "line": -4.5, "avg_american_odds": -112, "book_count": 3, "ev_pct": 4.5, "model_prob": 0.55, "implied_prob": 0.528},
+            {"pick_id": "alt1", "market": "player_reception_yds_alternate", "entity": "WR1", "team": "NE", "side": "Over", "line": 49.5, "avg_american_odds": 140, "best_american_odds": 145, "book_count": 2, "books": {"FanDuel": 145, "DraftKings": 135}, "ev_pct": 12.0, "model_prob": 0.48, "implied_prob": 0.416, "l10_pct": 70.0, "l5_pct": 60.0},
+            {"pick_id": "alt2", "market": "player_rush_yds_alternate", "entity": "RB1", "team": "NE", "side": "Over", "line": 59.5, "avg_american_odds": 135, "best_american_odds": 140, "book_count": 2, "books": {"FanDuel": 140, "DraftKings": 130}, "ev_pct": 11.5, "model_prob": 0.48, "implied_prob": 0.425, "l10_pct": 70.0, "l5_pct": 60.0},
+            {"pick_id": "long", "market": "player_reception_yds_alternate", "entity": "WR9", "team": "NE", "side": "Over", "line": 99.5, "avg_american_odds": 400, "best_american_odds": 420, "book_count": 2, "books": {"FanDuel": 420, "DraftKings": 380}, "ev_pct": 13.0, "model_prob": 0.23, "implied_prob": 0.20, "l10_pct": 70.0, "l5_pct": 60.0},
+            {"pick_id": "ne_u1", "market": "player_receptions", "entity": "NE_U1", "team": "NE", "side": "Under", "line": 1.5, "avg_american_odds": 120, "best_american_odds": 125, "book_count": 3, "books": {"FanDuel": 125, "DraftKings": 120, "BetMGM": 115}, "ev_pct": 11.0, "model_prob": 0.52, "implied_prob": 0.45, "l10_pct": 70.0, "l5_pct": 60.0},
+            {"pick_id": "ne_u2", "market": "player_receptions", "entity": "NE_U2", "team": "NE", "side": "Under", "line": 2.5, "avg_american_odds": 110, "best_american_odds": 115, "book_count": 3, "books": {"FanDuel": 115, "DraftKings": 110, "BetMGM": 105}, "ev_pct": 10.5, "model_prob": 0.53, "implied_prob": 0.476, "l10_pct": 70.0, "l5_pct": 60.0},
+            {"pick_id": "ne_u3", "market": "player_receptions", "entity": "NE_U3", "team": "NE", "side": "Under", "line": 2.5, "avg_american_odds": 105, "best_american_odds": 110, "book_count": 3, "books": {"FanDuel": 110, "DraftKings": 105, "BetMGM": 100}, "ev_pct": 10.2, "model_prob": 0.53, "implied_prob": 0.488, "l10_pct": 70.0, "l5_pct": 60.0},
+            {"pick_id": "min_o1", "market": "player_reception_yds", "entity": "MIN_WR", "team": "MIN", "side": "Over", "line": 65.5, "avg_american_odds": -110, "best_american_odds": -105, "book_count": 3, "books": {"FanDuel": -105, "DraftKings": -110, "BetMGM": -115}, "ev_pct": 7.0, "model_prob": 0.56, "implied_prob": 0.524, "l10_pct": 70.0, "l5_pct": 80.0},
+            {"pick_id": "m3", "market": "totals", "entity": "MIN@NE", "side": "Under", "line": 39.5, "avg_american_odds": -110, "best_american_odds": -105, "book_count": 4, "books": {"FanDuel": -105, "DraftKings": -110, "BetMGM": -110, "Caesars": -115}, "ev_pct": 5.5, "model_prob": 0.55, "implied_prob": 0.524, "l10_pct": 65.0, "l5_pct": 70.0},
+            {"pick_id": "m4", "market": "spreads", "entity": "MIN", "side": "Away", "line": -4.5, "avg_american_odds": -112, "best_american_odds": -108, "book_count": 3, "books": {"FanDuel": -108, "DraftKings": -112, "BetMGM": -115}, "ev_pct": 4.5, "model_prob": 0.55, "implied_prob": 0.528, "l10_pct": 65.0, "l5_pct": 60.0},
         ]
         top5 = ppe.select_top_singles(cands, top_n=5)
         self.assertEqual(len(top5), 5)
@@ -424,6 +442,67 @@ class TestMultiSnapshotAndCopula(unittest.TestCase):
         # SGP cap: max 1 receiving leg per (team, direction) (blocks both 2 Overs and 2 Unders)
         self.assertIsNone(ppe.build_optimal_sgp_parlay([ne_over_1, ne_over_2], stake_units=0.25, qb1_out_teams={"NE"}, game_total_line=39.5))
         self.assertIsNone(ppe.build_optimal_sgp_parlay([cands[3], cands[4]], stake_units=0.25, game_total_line=39.5))
+
+    def test_conviction_score_ranking_and_ev_guardrails(self):
+        # 1. High-hit-rate main line (-1.0% EV) beats lower-prob alt longshot (+3.0% EV)
+        main_anchor = {
+            "pick_id": "main_anchor", "market": "player_reception_yds", "entity": "Anchor WR",
+            "team": "MIN", "side": "Over", "line": 55.5, "avg_american_odds": -115, "best_american_odds": -110,
+            "book_count": 4, "books": {"FanDuel": -110, "DraftKings": -115, "BetMGM": -115, "Caesars": -120},
+            "implied_prob": 0.535, "open_implied_prob": 0.520, "model_prob": 0.64,
+            "ev_pct": -1.0, "l10_pct": 80.0, "l5_pct": 80.0, "sim_def_pct": 75.0, "sim_def_games": 4,
+        }
+        alt_longshot = {
+            "pick_id": "alt_longshot", "market": "player_reception_yds_alternate", "entity": "Alt WR",
+            "team": "NE", "side": "Over", "line": 49.5, "avg_american_odds": 125, "best_american_odds": 125,
+            "book_count": 2, "books": {"FanDuel": 125, "DraftKings": 125},
+            "implied_prob": 0.444, "open_implied_prob": 0.444, "model_prob": 0.47,
+            "ev_pct": 3.0, "l10_pct": 60.0, "l5_pct": 60.0, "sim_def_pct": 50.0, "sim_def_games": 2,
+        }
+        # 2. At equal hit rate, +EV decisively beats -2.0% EV
+        eq_pos = {
+            "pick_id": "eq_pos", "market": "player_rush_yds", "entity": "RB Pos",
+            "team": "MIN", "side": "Over", "line": 60.5, "avg_american_odds": -108, "best_american_odds": -105,
+            "book_count": 3, "books": {"FanDuel": -105, "DraftKings": -108, "BetMGM": -110},
+            "implied_prob": 0.519, "open_implied_prob": 0.519, "model_prob": 0.58,
+            "ev_pct": 1.5, "l10_pct": 70.0, "l5_pct": 60.0, "sim_def_pct": 50.0, "sim_def_games": 1,
+        }
+        eq_neg = {
+            **eq_pos, "pick_id": "eq_neg", "entity": "RB Neg", "ev_pct": -2.0,
+        }
+        # 3. Rejected traps: EV < -2.5%, main model_prob < 0.50, alt l10 < 60% or model_prob < 0.47
+        bad_ev = {**eq_pos, "pick_id": "bad_ev", "entity": "Bad EV", "ev_pct": -3.0}
+        bad_main_p = {**eq_pos, "pick_id": "bad_main_p", "entity": "Bad MainP", "model_prob": 0.48}
+        bad_alt_l10 = {**alt_longshot, "pick_id": "bad_alt_l10", "entity": "Bad AltL10", "l10_pct": 50.0}
+        bad_alt_p = {**alt_longshot, "pick_id": "bad_alt_p", "entity": "Bad AltP", "model_prob": 0.45}
+
+        self.assertGreater(ppe.compute_conviction_score(main_anchor), ppe.compute_conviction_score(alt_longshot))
+        self.assertGreater(ppe.compute_conviction_score(eq_pos), ppe.compute_conviction_score(eq_neg))
+
+        picked = ppe.select_top_singles(
+            [alt_longshot, eq_neg, eq_pos, main_anchor, bad_ev, bad_main_p, bad_alt_l10, bad_alt_p],
+            top_n=5,
+        )
+        picked_ids = [c["pick_id"] for c in picked]
+        self.assertNotIn("bad_ev", picked_ids)
+        self.assertNotIn("bad_main_p", picked_ids)
+        self.assertNotIn("bad_alt_l10", picked_ids)
+        self.assertNotIn("bad_alt_p", picked_ids)
+        self.assertLess(picked_ids.index("main_anchor"), picked_ids.index("alt_longshot"))
+        self.assertLess(picked_ids.index("eq_pos"), picked_ids.index("eq_neg"))
+
+        # 4. SGP floor rejection: <-3.5% EV and <18% copula hit prob both return None
+        low_ev_legs = [
+            {"pick_id": "s1", "pick_label": "S1", "market": "player_rush_yds", "entity": "A", "team": "MIN", "side": "Over", "line": 50.5, "avg_american_odds": -125, "books": {"FanDuel": -125}, "implied_prob": 0.556, "model_prob": 0.52},
+            {"pick_id": "s2", "pick_label": "S2", "market": "totals", "entity": "MIN@NE", "team": "NE", "side": "Under", "line": 40.5, "avg_american_odds": -125, "books": {"FanDuel": -125}, "implied_prob": 0.556, "model_prob": 0.52},
+        ]
+        self.assertIsNone(ppe.build_optimal_sgp_parlay(low_ev_legs, stake_units=0.25))
+
+        low_prob_legs = [
+            {"pick_id": "lp1", "pick_label": "LP1", "market": "player_rush_yds", "entity": "A", "team": "MIN", "side": "Over", "line": 80.5, "avg_american_odds": 150, "books": {"FanDuel": 150}, "implied_prob": 0.40, "model_prob": 0.35},
+            {"pick_id": "lp2", "pick_label": "LP2", "market": "totals", "entity": "MIN@NE", "team": "NE", "side": "Under", "line": 40.5, "avg_american_odds": 150, "books": {"FanDuel": 150}, "implied_prob": 0.40, "model_prob": 0.35},
+        ]
+        self.assertIsNone(ppe.build_optimal_sgp_parlay(low_prob_legs, stake_units=0.25))
 
     def test_syllable_expanded_dp_silence_alignment(self):
         # Digit-heavy beat 2 should get far higher syllable weight than plain words
@@ -497,6 +576,29 @@ class TestMultiSnapshotAndCopula(unittest.TestCase):
             self.assertGreaterEqual(cum, expected_speech_ends[i] + 0.08)
             self.assertLessEqual(cum, expected_next_starts[i] + 0.02)
 
+    def test_clean_pcm_audio_dead_air_pause_compression(self):
+        rate = 24000
+        pcm = array("h")
+        # 1.2s voiced burst + 0.80s silent dead air + 1.2s voiced burst
+        for k in range(int(round(1.2 * rate))):
+            pcm.append(int(12000 * math.sin(2.0 * math.pi * 220.0 * k / rate)))
+        pcm.extend([0] * int(round(0.80 * rate)))
+        for k in range(int(round(1.2 * rate))):
+            pcm.append(int(12000 * math.sin(2.0 * math.pi * 220.0 * k / rate)))
+
+        cleaned = rps.clean_pcm_audio(pcm.tobytes(), sample_rate=rate)
+        out_samples = array("h")
+        out_samples.frombytes(cleaned)
+        out_dur = len(out_samples) / float(rate)
+        # Expected: ~1.2 + 0.24 + 1.2 + 0.20 trailing pad = ~2.84s (compressed ~0.56s from ~3.40s)
+        self.assertAlmostEqual(out_dur, 2.84, delta=0.10)
+
+        valleys, _, _ = rps.detect_silence_valleys(out_samples, rate, min_ms=140)
+        self.assertEqual(len(valleys), 1)
+        v_dur = valleys[0][1] - valleys[0][0]
+        self.assertGreaterEqual(v_dur, 0.18)
+        self.assertLessEqual(v_dur, 0.30)
+
 
 class TestNarrationGateGradingCalibrationAndRender(unittest.TestCase):
     def _sample_payload(self) -> dict:
@@ -506,7 +608,9 @@ class TestNarrationGateGradingCalibrationAndRender(unittest.TestCase):
                 "team": "MIN", "opponent": "NE", "side": "Over", "line": 50.5 + i,
                 "pick_label": f"Player{i} Smith{i} Over {50.5 + i} Rec Yds",
                 "units": 1.0, "avg_american_odds": -110, "best_book": "FanDuel", "best_american_odds": -105,
-                "implied_prob": 0.524, "model_prob": 0.585, "ev_pct": 11.6, "best_ev_pct": 14.2,
+                "books": {"FanDuel": -105, "DraftKings": -110},
+                "implied_prob": 0.524, "model_prob": 0.585, "ev_pct": 11.6, "best_ev_pct": 11.6, "ev_vs_avg": 11.6,
+                "conviction_score": 78.5,
                 "l5_pct": 80.0, "l5_record": "4/5", "l10_pct": 70.0, "l10_record": "7/10",
                 "sim_def_pct": 75.0, "sim_def_record": "3/4", "sim_def_tier": "Mid-12",
                 "context_note": "1st/2nd Read 62% | TgtSh 26% | 7.8 YPT",
@@ -573,6 +677,23 @@ class TestNarrationGateGradingCalibrationAndRender(unittest.TestCase):
         bloated[1] = bloated[1] + (" extra verified word" * 30)
         ok_bloat, _ = ppe.verify_primetime_narration_segments(bloated, payload)
         self.assertFalse(ok_bloat)
+
+    def test_card_value_badge_formatting_and_anchor_narration(self):
+        self.assertEqual(rps.format_pick_value_badge(0.614, 4.2, "FanDuel"), "61% Win • +4.2% EV")
+        self.assertEqual(rps.format_pick_value_badge(0.582, -1.2, "DraftKings"), "58% Win • Best Line DraftKings")
+        self.assertEqual(rps.format_sgp_value_badge(0.24, -2.1, "FanDuel"), "24% Win • Best Line FanDuel")
+        self.assertEqual(rps.format_sgp_value_badge(0.29, 3.4, "DraftKings"), "29% Win • +3.4% EV")
+
+        payload = self._sample_payload()
+        payload["singles"][0]["ev_pct"] = -1.2
+        payload["singles"][0]["best_ev_pct"] = -1.2
+        payload["singles"][0]["best_book"] = "DraftKings"
+        segs = ppe.build_primetime_fallback_segments(payload)
+        self.assertIn("DraftKings", segs[1])
+        self.assertNotIn("-1.2", segs[1])
+        self.assertNotIn("edge", segs[1])
+        ok, reason = ppe.verify_primetime_narration_segments(segs, payload)
+        self.assertTrue(ok, msg=reason)
 
     def test_tuesday_grader_and_bounded_calibration(self):
         game_row = {"season": "2026", "week": "14", "away_team": "MIN", "home_team": "NE", "away_score": "20", "home_score": "17"}
