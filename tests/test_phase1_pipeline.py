@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import json
 import sys
 import tempfile
@@ -50,6 +51,130 @@ class TestSpotlightAndThrottling(unittest.TestCase):
         self.assertEqual(ppe.select_markets_for_checkpoint("open", 50), [])
         self.assertEqual(ppe.select_markets_for_checkpoint("mid", 50), [])
         self.assertEqual(ppe.select_markets_for_checkpoint("lock", 50), ppe.CORE_MARKETS)
+
+    def test_snf_utc_midnight_rollover_and_runner_delay_lock(self):
+        # 2026-12-13 20:20 ET (Bills @ Packers SNF) = 2026-12-14 01:20 UTC
+        kickoff_utc = ppe.eastern_to_utc("2026-12-13", "20:20")
+        self.assertEqual(kickoff_utc, datetime(2026, 12, 14, 1, 20, 0, tzinfo=timezone.utc))
+
+        # Simulate 6:48 PM CT Sunday night (2026-12-14T00:48:00Z): past UTC midnight & 48m runner delay
+        now_utc = datetime(2026, 12, 14, 0, 48, 0, tzinfo=timezone.utc)
+        self.assertEqual(ppe.determine_checkpoint(kickoff_utc, now_utc), "lock")
+        # Also verify T-5m boundary still triggers lock and T-4m does not
+        self.assertEqual(ppe.determine_checkpoint(kickoff_utc, datetime(2026, 12, 14, 1, 15, 0, tzinfo=timezone.utc)), "lock")
+        self.assertIsNone(ppe.determine_checkpoint(kickoff_utc, datetime(2026, 12, 14, 1, 16, 0, tzinfo=timezone.utc)))
+
+        games = [
+            {
+                "game_id": "2026_14_BUF_GB", "season": "2026", "game_type": "REG", "week": "14",
+                "gameday": "2026-12-13", "weekday": "Sunday", "gametime": "20:20",
+                "away_team": "BUF", "home_team": "GB", "location": "Home", "spread_line": "-2.5",
+                "away_score": "", "home_score": "",
+            },
+            *[
+                {
+                    "game_id": f"2026_{w}_BUF_MIA", "season": "2026", "game_type": "REG", "week": str(w),
+                    "gameday": "2026-11-01", "weekday": "Sunday", "gametime": "13:00",
+                    "away_team": "BUF", "home_team": "GB", "location": "Home", "spread_line": "-2.5",
+                    "away_score": "27", "home_score": "20",
+                }
+                for w in range(4, 14)
+            ],
+        ]
+        quotes = [
+            {
+                "market": "player_pass_yds", "entity": "Josh Allen", "side": "Over", "line": 245.5,
+                "books": {"FanDuel": -110, "DraftKings": -108}, "book_count": 2,
+                "avg_implied_prob": ppe.american_to_implied(-109), "avg_american_odds": -109,
+                "best_book": "DraftKings", "best_american_odds": -108,
+            },
+            {
+                "market": "player_reception_yds", "entity": "Khalil Shakir", "side": "Over", "line": 54.5,
+                "books": {"FanDuel": -105, "DraftKings": -110}, "book_count": 2,
+                "avg_implied_prob": ppe.american_to_implied(-107), "avg_american_odds": -107,
+                "best_book": "FanDuel", "best_american_odds": -105,
+            },
+            {
+                "market": "player_receptions", "entity": "Dalton Kincaid", "side": "Over", "line": 4.5,
+                "books": {"FanDuel": 105, "DraftKings": 100}, "book_count": 2,
+                "avg_implied_prob": ppe.american_to_implied(102), "avg_american_odds": 102,
+                "best_book": "FanDuel", "best_american_odds": 105,
+            },
+            {
+                "market": "player_rush_yds", "entity": "Josh Jacobs", "side": "Over", "line": 74.5,
+                "books": {"FanDuel": -110, "DraftKings": -105}, "book_count": 2,
+                "avg_implied_prob": ppe.american_to_implied(-107), "avg_american_odds": -107,
+                "best_book": "DraftKings", "best_american_odds": -105,
+            },
+            {
+                "market": "totals", "entity": "BUF@GB", "side": "Over", "line": 46.5,
+                "books": {"FanDuel": -110, "DraftKings": -110}, "book_count": 2,
+                "avg_implied_prob": ppe.american_to_implied(-110), "avg_american_odds": -110,
+                "best_book": "FanDuel", "best_american_odds": -110,
+            },
+        ]
+        history = {
+            "player_games": {
+                "josh allen": [{"season": 2026, "week": w, "team": "BUF", "opponent": "GB", "position": "QB", "passing_yards": 275.0, "rushing_yards": 25.0, "receiving_yards": 0.0, "receptions": 0.0, "target_share": 0.0, "carries": 5.0} for w in range(4, 14)],
+                "khalil shakir": [{"season": 2026, "week": w, "team": "BUF", "opponent": "GB", "position": "WR", "passing_yards": 0.0, "rushing_yards": 0.0, "receiving_yards": 72.0, "receptions": 6.0, "target_share": 0.25, "carries": 0.0} for w in range(4, 14)],
+                "dalton kincaid": [{"season": 2026, "week": w, "team": "BUF", "opponent": "GB", "position": "TE", "passing_yards": 0.0, "rushing_yards": 0.0, "receiving_yards": 55.0, "receptions": 6.0, "target_share": 0.22, "carries": 0.0} for w in range(4, 14)],
+                "josh jacobs": [{"season": 2026, "week": w, "team": "GB", "opponent": "BUF", "position": "RB", "passing_yards": 0.0, "rushing_yards": 92.0, "receiving_yards": 15.0, "receptions": 2.0, "target_share": 0.08, "carries": 19.0} for w in range(4, 14)],
+            },
+            "player_snaps": {"josh allen": [1.0] * 5, "khalil shakir": [0.85] * 5, "dalton kincaid": [0.78] * 5, "josh jacobs": [0.74] * 5},
+            "ftn_usage": {"player_first2_read_rate": {"khalil shakir": 0.65, "dalton kincaid": 0.62}, "team_oop_rate": {"BUF": 0.18}, "team_stacked_box_rate": {"BUF": 0.18, "GB": 0.20}},
+            "def_tiers": {"pass": {"BUF": "Mid-12", "GB": "Mid-12"}, "rush": {"BUF": "Bottom-10", "GB": "Mid-12"}, "pass_epa_mean": {"BUF": 0.05, "GB": 0.04}, "rush_epa_mean": {"BUF": 0.06, "GB": 0.02}},
+            "pfr_def": {"BUF": {"cmp_pct_allowed": 66.0, "yds_per_tgt": 7.5, "passer_rating_allowed": 93.0, "missed_tackle_pct": 11.0}, "GB": {"cmp_pct_allowed": 65.0, "yds_per_tgt": 7.4, "passer_rating_allowed": 92.0, "missed_tackle_pct": 10.0}},
+        }
+        weather = {"venue": "Lambeau Field", "is_indoor": False, "wind_mph": 4.0, "temp_f": 28, "forecast": "Clear", "wind_adj_pts": 0.0}
+        injuries = {"out_players": {}, "questionable_players": {}, "news_headlines": []}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            data_dir = tmp_root / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            (data_dir / "live_calibration.json").write_text(
+                (REPO_ROOT / "data" / "live_calibration.json").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            (data_dir / "picks_ledger.json").write_text('{"schema_version": "1.0", "entries": []}\n', encoding="utf-8")
+            (data_dir / "odds_budget_state.json").write_text('{"requests_remaining": 491, "requests_used": 9}\n', encoding="utf-8")
+
+            # Self-healing lock with zero prior open/mid snapshots
+            rc = ppe.run_engine(
+                mode="auto",
+                now_utc=now_utc,
+                base_dir=tmp_root,
+                custom_games=games,
+                custom_quotes_by_game={"2026_14_BUF_GB": quotes},
+                custom_history=history,
+                custom_weather=weather,
+                custom_injuries=injuries,
+            )
+            self.assertEqual(rc, 0)
+            ledger = json.loads((data_dir / "picks_ledger.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(ledger["entries"]), 1)
+            self.assertEqual(ledger["entries"][0]["game_id"], "2026_14_BUF_GB")
+            self.assertEqual(len(ledger["entries"][0]["singles"]), 5)
+
+            short_payload = json.loads((tmp_root / "reports" / "primetime_short_payload.json").read_text(encoding="utf-8"))
+            self.assertFalse(short_payload["skip_short_upload"])
+            self.assertEqual(short_payload["game_id"], "2026_14_BUF_GB")
+            ok, reason = ppe.verify_primetime_narration_segments(short_payload["narration_segments"], short_payload)
+            self.assertTrue(ok, msg=reason)
+
+            # Subsequent cron tick inside lock window skips already-locked game
+            rc2 = ppe.run_engine(
+                mode="auto",
+                now_utc=datetime(2026, 12, 14, 1, 5, 0, tzinfo=timezone.utc),
+                base_dir=tmp_root,
+                custom_games=games,
+                custom_quotes_by_game={"2026_14_BUF_GB": quotes},
+                custom_history=history,
+                custom_weather=weather,
+                custom_injuries=injuries,
+            )
+            self.assertEqual(rc2, 0)
+            short_payload2 = json.loads((tmp_root / "reports" / "primetime_short_payload.json").read_text(encoding="utf-8"))
+            self.assertTrue(short_payload2["skip_short_upload"])
 
 
 class TestMultiSnapshotAndCopula(unittest.TestCase):

@@ -2,10 +2,8 @@ name: Primetime 5-Pick + Copula SGP Shorts & Tuesday Unit Audit
 
 on:
   schedule:
-    # Every 2 hours on NFL game days (free games.csv check; Odds API called ONLY in open/mid/lock window)
-    - cron: "0 */2 * * 0,1,3,4,5,6"
-    # Catch 9:30 AM ET International & 1:00 PM ET Saturday/Holiday lock windows
-    - cron: "15 13,17 * * 0,4,5,6"
+    # Off-peak 30-min ticks across NFL game days + Tue UTC for MNF night locks (0 Odds API credits outside windows)
+    - cron: "23,53 * * * 0,1,2,4,5,6"
     # Tuesday 15:00 UTC: Weekly Unit Audit, Bounded Calibration & Tuesday Short
     - cron: "0 15 * * 2"
   workflow_dispatch:
@@ -22,13 +20,17 @@ on:
           - force_lock
           - tuesday_audit
       game_id:
-        description: "Optional nflverse game_id (e.g. 2026_14_MIN_NE)"
+        description: "Optional nflverse game_id (e.g. 2026_14_BUF_GB)"
         required: false
         default: ""
         type: string
 
 permissions:
   contents: write
+
+concurrency:
+  group: primetime-picks-and-audit
+  cancel-in-progress: false
 
 jobs:
   primetime-and-audit:
@@ -38,6 +40,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -82,8 +86,13 @@ jobs:
         run: |
           git config user.name "DominicTheAnalyst Bot"
           git config user.email "dominictheanalyst@users.noreply.github.com"
-          git add data/ README.md reports/primetime_short_payload.json reports/tuesday_audit_short_payload.json reports/season_unit_ledger.md || true
+          git add -A data/
+          [ -f README.md ] && git add README.md
+          [ -f reports/primetime_short_payload.json ] && git add reports/primetime_short_payload.json
+          [ -f reports/tuesday_audit_short_payload.json ] && git add reports/tuesday_audit_short_payload.json
+          [ -f reports/season_unit_ledger.md ] && git add reports/season_unit_ledger.md
           if ! git diff --cached --quiet; then
             git commit -m "chore(primetime): automated spotlight snapshot, unit ledger & calibration"
-            git push
+            git pull --rebase origin main
+            git push origin main
           fi

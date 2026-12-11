@@ -25,6 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
 
@@ -208,17 +209,19 @@ def _nth_weekday_of_month(year: int, month: int, weekday: int, n: int) -> dateti
 
 
 def eastern_to_utc(gameday: str, gametime: str) -> datetime:
-    """Convert YYYY-MM-DD and HH:MM (US/Eastern) to UTC without requiring system tzdata."""
+    """Convert YYYY-MM-DD and HH:MM explicitly in America/New_York to UTC."""
     gt = (gametime or "13:00").strip()
     if len(gt) == 4 and ":" in gt:
         gt = "0" + gt
-    local_dt = datetime.strptime(f"{gameday.strip()} {gt[:5]}", "%Y-%m-%d %H:%M")
-    year = local_dt.year
-    # US DST: 2nd Sunday of March 02:00 to 1st Sunday of November 02:00
-    dst_start = _nth_weekday_of_month(year, 3, 6, 2).replace(hour=2, minute=0)
-    dst_end = _nth_weekday_of_month(year, 11, 6, 1).replace(hour=2, minute=0)
-    offset_hours = 4 if (dst_start <= local_dt < dst_end) else 5
-    return (local_dt + timedelta(hours=offset_hours)).replace(tzinfo=timezone.utc)
+    local_naive = datetime.strptime(f"{gameday.strip()} {gt[:5]}", "%Y-%m-%d %H:%M")
+    try:
+        return local_naive.replace(tzinfo=ZoneInfo("America/New_York")).astimezone(timezone.utc)
+    except ZoneInfoNotFoundError:
+        year = local_naive.year
+        dst_start = _nth_weekday_of_month(year, 3, 6, 2).replace(hour=2, minute=0)
+        dst_end = _nth_weekday_of_month(year, 11, 6, 1).replace(hour=2, minute=0)
+        offset_hours = 4 if (dst_start <= local_naive < dst_end) else 5
+        return (local_naive + timedelta(hours=offset_hours)).replace(tzinfo=timezone.utc)
 
 
 def _canonical_abbr(abbr: str) -> str:
@@ -401,7 +404,7 @@ def detect_spotlight_games(games: list[dict]) -> list[dict]:
 
 def determine_checkpoint(kickoff_utc: datetime, now_utc: datetime) -> str | None:
     mins = (kickoff_utc - now_utc).total_seconds() / 60.0
-    if 35.0 <= mins <= 110.0:
+    if 5.0 <= mins <= 115.0:
         return "lock"
     if 210.0 <= mins <= 480.0:
         return "mid"
@@ -1907,8 +1910,14 @@ def run_engine(
     game_id_filter: str | None = None,
     offline_demo: bool = False,
     now_utc: datetime | None = None,
+    base_dir: Path | None = None,
+    custom_games: list[dict] | None = None,
+    custom_quotes_by_game: dict[str, list[dict]] | None = None,
+    custom_history: dict | None = None,
+    custom_weather: dict | None = None,
+    custom_injuries: dict | None = None,
 ) -> int:
-    repo_root = Path(__file__).resolve().parent.parent
+    repo_root = base_dir or Path(__file__).resolve().parent.parent
     data_dir = repo_root / "data"
     snaps_dir = data_dir / "line_snapshots"
     reports_dir = repo_root / "reports"
@@ -1919,26 +1928,41 @@ def run_engine(
     calibration = json.loads((data_dir / "live_calibration.json").read_text(encoding="utf-8"))
     weights = calibration["weights"]
 
-    all_games = fetch_games_csv(offline_demo=offline_demo)
-    spotlights = detect_spotlight_games(all_games)
+    ledger_path = data_dir / "picks_ledger.json"
+    locked_ids: set[str] = set()
+    if ledger_path.exists():
+        try:
+            ledger_doc = json.loads(ledger_path.read_text(encoding="utf-8"))
+            locked_ids = {str(e.get("game_id")) for e in ledger_doc.get("entries", []) if e.get("game_id")}
+        except Exception:
+            pass
 
-    # Identify active games in a rolling checkpoint window (or matching --game-id)
+    all_games = custom_games if custom_games is not None else fetch_games_csv(offline_demo=offline_demo)
+    spotlights = detect_spotlight_games(all_games)
+    yesterday_utc = (now - timedelta(days=1)).date()
+
+    # Identify active games strictly by kickoff_utc > now (safe across UTC midnight rollover)
     targets: list[tuple[dict, str]] = []
     for g in spotlights:
         gid = g["game_id"]
         if game_id_filter and gid != game_id_filter:
             continue
-        kickoff = datetime.fromisoformat(g["kickoff_utc"])
+        kickoff = datetime.fromisoformat(g["kickoff_utc"]).astimezone(timezone.utc)
         if mode == "auto":
+            if kickoff <= now or kickoff.date() < yesterday_utc:
+                continue
+            if gid in locked_ids:
+                continue
             ckpt = determine_checkpoint(kickoff, now)
             if not ckpt:
                 continue
-            snap_file = snaps_dir / f"{gid}.json"
-            if snap_file.exists():
-                existing = json.loads(snap_file.read_text(encoding="utf-8"))
-                done_ckpts = {s.get("checkpoint") for s in existing.get("snapshots", [])}
-                if ckpt in done_ckpts:
-                    continue
+            if ckpt != "lock":
+                snap_file = snaps_dir / f"{gid}.json"
+                if snap_file.exists():
+                    existing = json.loads(snap_file.read_text(encoding="utf-8"))
+                    done_ckpts = {s.get("checkpoint") for s in existing.get("snapshots", [])}
+                    if ckpt in done_ckpts:
+                        continue
             targets.append((g, ckpt))
         else:
             ckpt = mode.replace("force_", "")
@@ -1962,7 +1986,7 @@ def run_engine(
         return 0
 
     odds_api_key = os.environ.get("ODDS_API_KEY", "").strip()
-    if not odds_api_key and not offline_demo:
+    if not odds_api_key and not offline_demo and custom_quotes_by_game is None:
         print("[Warn] ODDS_API_KEY not set; cannot query live sportsbook quotes.")
         return 0
 
@@ -1994,11 +2018,14 @@ def run_engine(
         budget = load_budget_state(data_dir)
         remaining = int(budget.get("requests_remaining", 500))
         markets = select_markets_for_checkpoint(ckpt, remaining)
-        if not markets and not offline_demo:
+        if not markets and not offline_demo and custom_quotes_by_game is None:
             print(f"[Throttle] {gid} ({ckpt}): remaining={remaining} < {MIN_RESERVE_LOCK_ONLY}; reserved for lock.")
             continue
 
-        if offline_demo:
+        if custom_quotes_by_game is not None:
+            quotes = custom_quotes_by_game.get(gid, [])
+            event_id = "custom_event"
+        elif offline_demo:
             quotes = _demo_quotes_for_game(g)
             event_id = "demo_event"
         else:
@@ -2015,9 +2042,9 @@ def run_engine(
             if new_rem is not None:
                 print(f"[OddsAPI] {gid} ({ckpt}): {len(quotes)} real quotes | x-requests-remaining={new_rem}")
 
-        injuries = fetch_injuries_and_news(season, week, away, home, offline_demo=offline_demo)
-        weather = fetch_kickoff_weather(home, kickoff, offline_demo=offline_demo)
-        history = load_player_history(season, week, {away, home}, offline_demo=offline_demo)
+        injuries = custom_injuries if custom_injuries is not None else fetch_injuries_and_news(season, week, away, home, offline_demo=offline_demo)
+        weather = custom_weather if custom_weather is not None else fetch_kickoff_weather(home, kickoff, offline_demo=offline_demo)
+        history = custom_history if custom_history is not None else load_player_history(season, week, {away, home}, offline_demo=offline_demo)
 
         scored: list[dict] = []
         for q in quotes:
