@@ -1534,6 +1534,16 @@ def score_quote_candidate(
         opp_team = home if player_team == away else away
         player_pos = recent_rows[-1]["position"]
 
+        qb_norms = set((team_qb1 or {}).values()) | set((team_l1_qb or {}).values())
+        is_qb_player = (player_pos.upper() == "QB") or (norm_entity in qb_norms)
+        if (
+            market.replace("_alternate", "") == "player_rush_yds"
+            and side == "Over"
+            and line <= 2.5
+            and is_qb_player
+        ):
+            return None  # Exclude pocket-QB kneel-down (-1 yd) rush-yard Overs
+
         snaps = history.get("player_snaps", {}).get(norm_entity, [])
         row_snaps = [float(r["offense_pct"]) for r in recent_rows[-5:] if r.get("offense_pct") is not None]
         snap_window = snaps[-5:] if snaps else row_snaps
@@ -1783,7 +1793,9 @@ def select_top_singles(scored_candidates: list[dict], top_n: int = 5) -> list[di
       - Avg odds in [-135, +155]
       - Actionable EV >= -2.5% (never falls back to bad-price traps)
       - Main lines: model_prob >= 0.50; Alternate lines: model_prob >= 0.47 and l10_pct >= 60.0
-      - Book count >= 2 preferred (falls back to >= 1 only if no >= 2 candidates qualify)
+      - Excludes QB player_rush_yds Overs when line <= 2.5 (kneel-down trap)
+      - Tier 1: exact-line book_count >= 2 preferred; Tier 2: fills remaining slots from
+        non-alternate main-line markets carried by >= 2 distinct books across staggered lines
       - At most 1 alternate-market leg
       - Diversification caps: <=2 same (team, mkt, side), <=3 same mkt, <=3 same-team player props
     """
@@ -1793,29 +1805,49 @@ def select_top_singles(scored_candidates: list[dict], top_n: int = 5) -> list[di
             return False
         if float(c["ev_pct"]) < -2.5:
             return False
-        is_alt = str(c.get("market", "")).endswith("_alternate")
+        mkt = str(c.get("market", ""))
+        base_mkt = mkt.replace("_alternate", "")
+        if (
+            str(c.get("position", "")).upper() == "QB"
+            and base_mkt == "player_rush_yds"
+            and str(c.get("side", "")) == "Over"
+            and float(c.get("line", 99.0)) <= 2.5
+        ):
+            return False
+        is_alt = mkt.endswith("_alternate")
         p_shrunk = float(c["model_prob"])
         if is_alt:
             return p_shrunk >= 0.47 and float(c.get("l10_pct", 0.0)) >= 60.0
         return p_shrunk >= 0.50
 
+    staggered_books: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+    for sc in scored_candidates:
+        mkt_s = str(sc.get("market", ""))
+        if mkt_s.endswith("_alternate"):
+            continue
+        staggered_books[
+            (mkt_s, normalize_player_name(str(sc.get("entity", ""))), str(sc.get("side", "")))
+        ].update((sc.get("books") or {}).keys())
+
     qualified = [c for c in scored_candidates if _passes_hard_floors(c)]
-    playable = [c for c in qualified if int(c.get("book_count", len(c.get("books", {})))) >= 2]
-    pool = playable if playable else qualified
-    if not pool:
+    if not qualified:
         return []
 
-    enriched: list[dict] = []
-    for c in pool:
-        c_copy = dict(c)
-        c_copy["conviction_score"] = compute_conviction_score(c_copy)
-        enriched.append(c_copy)
+    tier1 = [c for c in qualified if int(c.get("book_count", len(c.get("books", {})))) >= 2]
+    tier2 = [
+        c
+        for c in qualified
+        if int(c.get("book_count", len(c.get("books", {})))) < 2
+        and not str(c.get("market", "")).endswith("_alternate")
+        and len(
+            staggered_books[
+                (str(c.get("market", "")), normalize_player_name(str(c.get("entity", ""))), str(c.get("side", "")))
+            ]
+        )
+        >= 2
+    ]
+    tiers = [tier1, tier2] if (tier1 or tier2) else [qualified]
 
-    ordered = sorted(
-        enriched,
-        key=lambda c: (float(c["conviction_score"]), float(c["ev_pct"]), float(c["model_prob"])),
-        reverse=True,
-    )
     selected: list[dict] = []
     seen_player_base_mkt: set[tuple[str, str]] = set()
     alt_count = 0
@@ -1823,33 +1855,47 @@ def select_top_singles(scored_candidates: list[dict], top_n: int = 5) -> list[di
     mkt_counts: dict[str, int] = defaultdict(int)
     team_prop_counts: dict[str, int] = defaultdict(int)
 
-    for c in ordered:
-        is_alt = str(c.get("market", "")).endswith("_alternate")
-        if is_alt and alt_count >= 1:
+    for tier_pool in tiers:
+        if not tier_pool or len(selected) >= top_n:
             continue
-        base_mkt = c["market"].replace("_alternate", "")
-        tm = str(c.get("team", ""))
-        side = str(c.get("side", ""))
-        key = (normalize_player_name(c["entity"]), base_mkt)
-        if key in seen_player_base_mkt:
-            continue
-        if team_mkt_side_counts[(tm, base_mkt, side)] >= 2:
-            continue
-        if mkt_counts[base_mkt] >= 3:
-            continue
-        if c["market"].startswith("player_") and tm and team_prop_counts[tm] >= 3:
-            continue
+        enriched: list[dict] = []
+        for c in tier_pool:
+            c_copy = dict(c)
+            c_copy["conviction_score"] = compute_conviction_score(c_copy)
+            enriched.append(c_copy)
 
-        seen_player_base_mkt.add(key)
-        team_mkt_side_counts[(tm, base_mkt, side)] += 1
-        mkt_counts[base_mkt] += 1
-        if c["market"].startswith("player_") and tm:
-            team_prop_counts[tm] += 1
-        selected.append(c)
-        if is_alt:
-            alt_count += 1
-        if len(selected) >= top_n:
-            break
+        ordered = sorted(
+            enriched,
+            key=lambda c: (float(c["conviction_score"]), float(c["ev_pct"]), float(c["model_prob"])),
+            reverse=True,
+        )
+        for c in ordered:
+            is_alt = str(c.get("market", "")).endswith("_alternate")
+            if is_alt and alt_count >= 1:
+                continue
+            base_mkt = c["market"].replace("_alternate", "")
+            tm = str(c.get("team", ""))
+            side = str(c.get("side", ""))
+            key = (normalize_player_name(c["entity"]), base_mkt)
+            if key in seen_player_base_mkt:
+                continue
+            if team_mkt_side_counts[(tm, base_mkt, side)] >= 2:
+                continue
+            if mkt_counts[base_mkt] >= 3:
+                continue
+            if c["market"].startswith("player_") and tm and team_prop_counts[tm] >= 3:
+                continue
+
+            seen_player_base_mkt.add(key)
+            team_mkt_side_counts[(tm, base_mkt, side)] += 1
+            mkt_counts[base_mkt] += 1
+            if c["market"].startswith("player_") and tm:
+                team_prop_counts[tm] += 1
+            selected.append(c)
+            if is_alt:
+                alt_count += 1
+            if len(selected) >= top_n:
+                break
     return selected
 
 

@@ -415,6 +415,8 @@ def detect_silence_valleys(
 ) -> tuple[list[tuple[float, float, float, float]], float, float]:
     """
     Scan 10ms RMS windows to find all >= min_ms low-RMS silence valleys.
+    Snaps each cut_t to the exact midpoint of [start_t, end_t] (~120ms after speech ends
+    and ~120ms before the next beat starts on compressed 240ms pauses).
     Returns ([(start_t, end_t, mean_rms, cut_t), ...], p90_rms, speech_end_t).
     """
     frame_len = max(1, int(round(0.010 * rate)))  # 10ms frames
@@ -448,7 +450,7 @@ def detect_silence_valleys(
             end_t = j * 0.010
             if (j - i) >= min_frames and start_t >= 0.45 and end_t <= speech_end_t + 0.02:
                 mean_rms = sum(frame_rms[i:j]) / (j - i)
-                cut_t = min(end_t - 0.01, start_t + post_speech_pad)
+                cut_t = 0.5 * (start_t + end_t)
                 valleys.append((round(start_t, 3), round(end_t, 3), round(mean_rms, 1), round(cut_t, 3)))
             i = j
         else:
@@ -463,8 +465,9 @@ def compute_n_scene_durations(
     default_duration: float = 30.0,
 ) -> list[float]:
     """
-    Syllable-expanded global dynamic programming alignment over >= 140ms silence valleys
-    with +0.12s post-speech padding so no card transitions mid-word.
+    Syllable-expanded global dynamic programming alignment over >= 140ms silence valleys,
+    snapping each cut to the exact midpoint of its matched low-RMS valley (~120ms after
+    speech ends and ~120ms before the next beat starts on 240ms compressed pauses).
     """
     seg_texts = [s.strip() for s in segments[:n_scenes]]
     while len(seg_texts) < n_scenes:
@@ -508,7 +511,7 @@ def compute_n_scene_durations(
             rms = math.sqrt(sum(s * s for s in chunk) / len(chunk))
             if rms < best_rms:
                 best_rms = rms
-                best_t = min(speech_dur - 0.3, (idx / float(rate)) + 0.10)
+                best_t = min(speech_dur - 0.3, (idx / float(rate)) + 0.5 * (win_samples / float(rate)))
         candidates.append((round(best_t, 3), round(best_rms, 1), False))
 
     # Sort and deduplicate candidate timestamps within 50ms (prefer real silence valleys)

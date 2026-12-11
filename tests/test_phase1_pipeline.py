@@ -595,9 +595,96 @@ class TestMultiSnapshotAndCopula(unittest.TestCase):
 
         valleys, _, _ = rps.detect_silence_valleys(out_samples, rate, min_ms=140)
         self.assertEqual(len(valleys), 1)
-        v_dur = valleys[0][1] - valleys[0][0]
+        v_start, v_end, _, v_cut = valleys[0]
+        v_dur = v_end - v_start
         self.assertGreaterEqual(v_dur, 0.18)
         self.assertLessEqual(v_dur, 0.30)
+        # Verify exact valley midpoint (~120ms after speech ends and ~120ms before next beat starts)
+        self.assertAlmostEqual(v_cut, 0.5 * (v_start + v_end), delta=0.002)
+        self.assertGreaterEqual(v_cut - v_start, 0.09)
+        self.assertLessEqual(v_cut - v_start, 0.15)
+        self.assertGreaterEqual(v_end - v_cut, 0.09)
+        self.assertLessEqual(v_end - v_cut, 0.15)
+
+    def test_qb_kneeldown_rush_over_filter_and_staggered_main_fill(self):
+        cal = json.loads((REPO_ROOT / "data" / "live_calibration.json").read_text(encoding="utf-8"))
+        game = {"game_id": "2026_14_MIN_NE", "season": "2026", "week": "14", "away_team": "MIN", "home_team": "NE"}
+        history = {
+            "player_games": {
+                "kirk cousins": [
+                    {"season": 2026, "week": w, "team": "MIN", "opponent": "NE", "position": "QB", "passing_yards": 230.0, "rushing_yards": 4.0, "receiving_yards": 0.0, "receptions": 0.0, "targets": 0.0, "carries": 2.0, "attempts": 30.0, "target_share": 0.0}
+                    for w in range(9, 14)
+                ],
+                "mislabeled qb": [
+                    {"season": 2026, "week": w, "team": "NE", "opponent": "MIN", "position": "", "passing_yards": 190.0, "rushing_yards": 5.0, "receiving_yards": 0.0, "receptions": 0.0, "targets": 0.0, "carries": 2.0, "attempts": 25.0, "target_share": 0.0}
+                    for w in range(9, 14)
+                ],
+                "mobile qb": [
+                    {"season": 2026, "week": w, "team": "MIN", "opponent": "NE", "position": "QB", "passing_yards": 220.0, "rushing_yards": 32.0, "receiving_yards": 0.0, "receptions": 0.0, "targets": 0.0, "carries": 6.0, "attempts": 28.0, "target_share": 0.0}
+                    for w in range(9, 14)
+                ],
+                "goal rb": [
+                    {"season": 2026, "week": w, "team": "MIN", "opponent": "NE", "position": "RB", "passing_yards": 0.0, "rushing_yards": 12.0, "receiving_yards": 5.0, "receptions": 1.0, "targets": 1.0, "carries": 4.0, "attempts": 0.0, "target_share": 0.04}
+                    for w in range(9, 14)
+                ],
+            },
+            "player_snaps": {"kirk cousins": [0.98] * 5, "mislabeled qb": [0.95] * 5, "mobile qb": [1.0] * 5, "goal rb": [0.55] * 5},
+            "team_qb1": {"MIN": "kirk cousins"},
+            "team_l1_qb": {"MIN": "kirk cousins", "NE": "mislabeled qb"},
+            "ftn_usage": {},
+            "def_tiers": {"pass": {"NE": "Mid-12", "MIN": "Mid-12"}, "rush": {"NE": "Mid-12", "MIN": "Mid-12"}},
+            "pfr_def": {},
+        }
+        wx = {"venue": "Gillette Stadium", "is_indoor": False, "wind_mph": 3.0, "temp_f": 38, "wind_adj_pts": 0.0}
+        inj = {"out_players": {}, "questionable_players": {}, "news_headlines": []}
+
+        def _q(mkt: str, ent: str, side: str, line: float) -> dict:
+            return {
+                "market": mkt, "entity": ent, "side": side, "line": line,
+                "books": {"FanDuel": -110, "DraftKings": -110}, "book_count": 2,
+                "avg_implied_prob": 0.524, "devig_implied_prob": 0.50,
+                "avg_american_odds": -110, "best_book": "FanDuel", "best_american_odds": -110,
+            }
+
+        # Excluded: QB player_rush_yds & alternate Overs with line <= 2.5 (by position or team_qb1/team_l1_qb)
+        self.assertIsNone(ppe.score_quote_candidate(_q("player_rush_yds", "Kirk Cousins", "Over", 0.5), game, [], history, wx, inj, [], cal["weights"]))
+        self.assertIsNone(ppe.score_quote_candidate(_q("player_rush_yds_alternate", "Kirk Cousins", "Over", 2.5), game, [], history, wx, inj, [], cal["weights"]))
+        self.assertIsNone(ppe.score_quote_candidate(_q("player_rush_yds", "Mislabeled QB", "Over", 1.5), game, [], history, wx, inj, [], cal["weights"]))
+
+        # Allowed: QB Under (even <= 2.5 or 19.5), mobile QB Over > 2.5, RB Over <= 2.5
+        self.assertIsNotNone(ppe.score_quote_candidate(_q("player_rush_yds", "Kirk Cousins", "Under", 19.5), game, [], history, wx, inj, [], cal["weights"]))
+        self.assertIsNotNone(ppe.score_quote_candidate(_q("player_rush_yds", "Mobile QB", "Over", 18.5), game, [], history, wx, inj, [], cal["weights"]))
+        self.assertIsNotNone(ppe.score_quote_candidate(_q("player_rush_yds", "Goal RB", "Over", 2.5), game, [], history, wx, inj, [], cal["weights"]))
+
+        # Defense-in-depth in select_top_singles + Tier-2 staggered-line main fill
+        tier1_pick = {
+            "pick_id": "t1", "market": "totals", "entity": "MIN@NE", "team": "NE", "position": "",
+            "side": "Over", "line": 39.5, "avg_american_odds": -110, "best_american_odds": -110,
+            "book_count": 2, "books": {"FanDuel": -110, "DraftKings": -110},
+            "implied_prob": 0.524, "model_prob": 0.56, "ev_pct": 5.0, "l10_pct": 70.0, "l5_pct": 80.0,
+        }
+        qb_kneel_trap = {
+            "pick_id": "qb_kneel", "market": "player_rush_yds", "entity": "Pocket QB", "team": "MIN", "position": "QB",
+            "side": "Over", "line": 0.5, "avg_american_odds": -115, "best_american_odds": -110,
+            "book_count": 2, "books": {"FanDuel": -110, "DraftKings": -120},
+            "implied_prob": 0.535, "model_prob": 0.55, "ev_pct": 4.0, "l10_pct": 60.0, "l5_pct": 60.0,
+        }
+        staggered_fd = {
+            "pick_id": "td_19.5", "market": "player_rush_yds", "entity": "Tommy DeVito", "team": "NE", "position": "QB",
+            "side": "Under", "line": 19.5, "avg_american_odds": -113, "best_american_odds": -113,
+            "book_count": 1, "books": {"FanDuel": -113},
+            "implied_prob": 0.531, "model_prob": 0.546, "ev_pct": 2.88, "l10_pct": 80.0, "l5_pct": 80.0,
+        }
+        staggered_dk = {
+            "pick_id": "td_17.5", "market": "player_rush_yds", "entity": "Tommy DeVito", "team": "NE", "position": "QB",
+            "side": "Under", "line": 17.5, "avg_american_odds": -107, "best_american_odds": -107,
+            "book_count": 1, "books": {"DraftKings": -107},
+            "implied_prob": 0.517, "model_prob": 0.503, "ev_pct": -2.78, "l10_pct": 60.0, "l5_pct": 60.0,
+        }
+        picked = ppe.select_top_singles([tier1_pick, qb_kneel_trap, staggered_fd, staggered_dk], top_n=2)
+        picked_ids = [c["pick_id"] for c in picked]
+        self.assertNotIn("qb_kneel", picked_ids)
+        self.assertEqual(picked_ids, ["t1", "td_19.5"])
 
 
 class TestNarrationGateGradingCalibrationAndRender(unittest.TestCase):
