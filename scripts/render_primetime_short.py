@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 from array import array
+import base64
 import json
 import math
 import os
@@ -31,11 +32,11 @@ from render_and_upload_short import (
     PLAYLIST_TITLE,
     TRAILING_SILENCE_SEC,
     TTS_SAMPLE_RATE,
+    USER_AGENT,
     _resolve_ffmpeg,
     clean_pcm_audio,
     ensure_playlist_and_add_video,
     fit_font,
-    maybe_synthesize_tts,
 )
 
 FOOTER_DISCLAIMER = "Paper-tracked model units for educational analytics"
@@ -694,6 +695,77 @@ def upload_primetime_youtube(mp4_path: Path, payload: dict) -> str | None:
     return vid
 
 
+def apply_tempo_to_pcm(pcm_bytes: bytes, tempo: float = 1.14, sample_rate: int = TTS_SAMPLE_RATE) -> bytes:
+    """Apply pitch-preserving ffmpeg atempo filter to raw 16-bit mono PCM before cleaning/sync."""
+    if abs(tempo - 1.0) < 1e-4 or not pcm_bytes:
+        return pcm_bytes
+    ffmpeg_bin = _resolve_ffmpeg()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        in_wav = Path(tmpdir) / "raw.wav"
+        out_wav = Path(tmpdir) / "tempo.wav"
+        with wave.open(str(in_wav), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            wf.writeframes(pcm_bytes[: len(pcm_bytes) - (len(pcm_bytes) % 2)])
+        subprocess.run(
+            [
+                ffmpeg_bin, "-y",
+                "-i", str(in_wav),
+                "-af", f"atempo={tempo:.4f}",
+                "-ar", str(sample_rate),
+                "-ac", "1",
+                "-c:a", "pcm_s16le",
+                str(out_wav),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        with wave.open(str(out_wav), "rb") as wf:
+            return wf.readframes(wf.getnframes())
+
+
+def synthesize_primetime_tts(narration: str, wav_path: Path, tempo: float = 1.14) -> bool:
+    """Synthesize Charon TTS, apply pitch-preserving 1.14x tempo, clean PCM, and write WAV."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return False
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-3.8-flash-tts:generateContent?key={api_key}"
+    )
+    body = {
+        "contents": [{"parts": [{"text": narration}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Charon"}}},
+        },
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=40) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        b64_pcm = data["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
+        raw_pcm = base64.b64decode(b64_pcm)
+        sped_pcm = apply_tempo_to_pcm(raw_pcm, tempo=tempo, sample_rate=TTS_SAMPLE_RATE)
+        cleaned_pcm = clean_pcm_audio(sped_pcm, sample_rate=TTS_SAMPLE_RATE)
+        with wave.open(str(wav_path), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(TTS_SAMPLE_RATE)
+            wf.writeframes(cleaned_pcm)
+        return True
+    except Exception as exc:
+        print(f"[Info] Free-tier TTS skipped ({exc}); building clean silent Short MP4.")
+        return False
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run-video", action="store_true")
@@ -716,7 +788,7 @@ def main() -> int:
     wav_path = reports_dir / "latest_primetime_audio.wav"
     mp4_path = reports_dir / "latest_primetime_short.mp4"
     segments = payload.get("narration_segments") or [payload.get("narration", "")]
-    has_tts = False if args.dry_run_video else maybe_synthesize_tts(payload["narration"], wav_path)
+    has_tts = False if args.dry_run_video else synthesize_primetime_tts(payload["narration"], wav_path, tempo=1.14)
 
     durations = build_n_scene_mp4(
         scene_paths, segments, wav_path if has_tts else None, mp4_path, default_duration=26.0

@@ -314,6 +314,7 @@ class TestMultiSnapshotAndCopula(unittest.TestCase):
             },
             "player_snaps": {"hunter henry": [0.78] * 5},
             "team_qb1": {"NE": "drake maye"},
+            "team_l1_qb": {"NE": "drake maye"},
             "ftn_usage": {"player_first2_read_rate": {"hunter henry": 0.65}},
             "def_tiers": {"pass": {"MIN": "Mid-12", "BUF": "Mid-12", "CHI": "Mid-12"}, "rush": {"MIN": "Mid-12"}},
             "pfr_def": {},
@@ -333,41 +334,96 @@ class TestMultiSnapshotAndCopula(unittest.TestCase):
         self.assertEqual(tot_clean["l5_record"], "5/10")  # Combined MIN (5/5) + NE (0/5)!
         self.assertEqual(tot_clean["l10_record"], "10/20")
         self.assertLess(tot_qb_out["model_prob"], tot_clean["model_prob"])
+        self.assertIn("New QB1 Out (-1.5 pt)", tot_qb_out["context_note"])
+
+        # If total already dropped >= 2.0 pts from open, skip extra -1.5 pt total penalty
+        open_snap = [{"checkpoint": "open", "quotes": [{"market": "totals", "entity": "MIN@NE", "side": "Over", "line": 42.0, "avg_american_odds": -110, "avg_implied_prob": 0.524}]}]
+        tot_dropped = ppe.score_quote_candidate(q_tot, game, all_games, history, wx, inj_qb_out, open_snap, cal["weights"])
+        self.assertNotIn("New QB1 Out (-1.5 pt)", tot_dropped["context_note"])
 
         hh_clean = ppe.score_quote_candidate(q_hh, game, all_games, history, wx, inj_clean, [], cal["weights"])
         hh_qb_out = ppe.score_quote_candidate(q_hh, game, all_games, history, wx, inj_qb_out, [], cal["weights"])
         self.assertLess(hh_qb_out["model_prob"], hh_clean["model_prob"])
-        self.assertIn("QB1 Out (-15%)", hh_qb_out["context_note"])
+        self.assertIn("New QB1 Out (-4%)", hh_qb_out["context_note"])
+
+        # Backup QB already started L1 -> 0% additional QB1-out haircut!
+        history_backup = {**history, "team_l1_qb": {"NE": "tommy devito"}}
+        hh_backup = ppe.score_quote_candidate(q_hh, game, all_games, history_backup, wx, inj_qb_out, [], cal["weights"])
+        self.assertEqual(hh_backup["model_prob"], hh_clean["model_prob"])
+        self.assertIn("Backup QB Active", hh_backup["context_note"])
+
+    def test_discrete_count_cdf_consistency_gate_and_soft_ev(self):
+        # Zero mass below 0 and exact complementary CDF
+        self.assertEqual(ppe.discrete_count_cdf([0.0, 1.0, 2.0, 3.0], -0.5, "Under"), 0.0)
+        p_u = ppe.discrete_count_cdf([2.0, 2.0, 3.0, 1.0, 2.0], 1.5, "Under")
+        p_o = ppe.discrete_count_cdf([2.0, 2.0, 3.0, 1.0, 2.0], 1.5, "Over")
+        self.assertAlmostEqual(p_u + p_o, 1.0, places=9)
+        self.assertGreater(p_u, 0.0)
+
+        # Smooth soft saturation above 10% (below 14%, strictly increasing)
+        s14 = ppe.soft_saturate_ev(14.0)
+        s20 = ppe.soft_saturate_ev(20.0)
+        self.assertGreater(s14, 10.0)
+        self.assertLess(s14, s20)
+        self.assertLess(s20, 14.0)
+
+        # Empirical Consistency Gate rejects L5 0/5 & L10 1/8 contradiction
+        cal = json.loads((REPO_ROOT / "data" / "live_calibration.json").read_text(encoding="utf-8"))
+        game = {"game_id": "2026_14_MIN_NE", "season": "2026", "week": "14", "away_team": "MIN", "home_team": "NE"}
+        history = {
+            "player_games": {
+                "mack hollins": [
+                    {"season": 2026, "week": w, "team": "NE", "opponent": "MIN", "position": "WR", "passing_yards": 0.0, "rushing_yards": 0.0, "receiving_yards": 40.0, "receptions": (1.0 if w == 6 else 4.0), "targets": 6.0, "carries": 0.0, "attempts": 0.0, "target_share": 0.17}
+                    for w in range(6, 14)
+                ]
+            },
+            "player_snaps": {"mack hollins": [0.75] * 5},
+            "team_qb1": {},
+            "team_l1_qb": {},
+            "ftn_usage": {},
+            "def_tiers": {"pass": {"MIN": "Top-10"}},
+            "pfr_def": {},
+        }
+        wx = {"venue": "Gillette Stadium", "is_indoor": False, "wind_mph": 3.0, "temp_f": 38, "wind_adj_pts": 0.0}
+        inj = {"out_players": {}, "questionable_players": {}, "news_headlines": []}
+        q_bad_under = {"market": "player_receptions", "entity": "Mack Hollins", "side": "Under", "line": 2.5, "books": {"FanDuel": 120, "BetMGM": 130}, "book_count": 2, "avg_implied_prob": ppe.american_to_implied(125), "devig_implied_prob": 0.43, "avg_american_odds": 125, "best_book": "BetMGM", "best_american_odds": 130}
+        self.assertIsNone(ppe.score_quote_candidate(q_bad_under, game, [], history, wx, inj, [], cal["weights"]))
 
     def test_main_line_priority_max_one_alt_and_smarter_sgp(self):
         cands = [
-            {"pick_id": "alt1", "market": "player_reception_yds_alternate", "entity": "WR1", "team": "NE", "side": "Over", "line": 49.5, "avg_american_odds": 140, "book_count": 2, "ev_pct": 14.0, "model_prob": 0.47, "implied_prob": 0.416},
-            {"pick_id": "alt2", "market": "player_rush_yds_alternate", "entity": "RB1", "team": "NE", "side": "Over", "line": 59.5, "avg_american_odds": 135, "book_count": 2, "ev_pct": 13.0, "model_prob": 0.48, "implied_prob": 0.425},
-            {"pick_id": "long", "market": "player_reception_yds_alternate", "entity": "WR9", "team": "NE", "side": "Over", "line": 99.5, "avg_american_odds": 400, "book_count": 2, "ev_pct": 15.0, "model_prob": 0.23, "implied_prob": 0.20},
-            {"pick_id": "m1", "market": "player_reception_yds", "entity": "WR2", "team": "NE", "side": "Over", "line": 39.5, "avg_american_odds": -110, "book_count": 3, "ev_pct": 7.0, "model_prob": 0.56, "implied_prob": 0.524},
-            {"pick_id": "m2", "market": "player_receptions", "entity": "TE1", "team": "NE", "side": "Over", "line": 3.5, "avg_american_odds": -105, "book_count": 3, "ev_pct": 6.0, "model_prob": 0.54, "implied_prob": 0.512},
+            {"pick_id": "alt1", "market": "player_reception_yds_alternate", "entity": "WR1", "team": "NE", "side": "Over", "line": 49.5, "avg_american_odds": 140, "book_count": 2, "ev_pct": 12.0, "model_prob": 0.47, "implied_prob": 0.416},
+            {"pick_id": "alt2", "market": "player_rush_yds_alternate", "entity": "RB1", "team": "NE", "side": "Over", "line": 59.5, "avg_american_odds": 135, "book_count": 2, "ev_pct": 11.5, "model_prob": 0.48, "implied_prob": 0.425},
+            {"pick_id": "long", "market": "player_reception_yds_alternate", "entity": "WR9", "team": "NE", "side": "Over", "line": 99.5, "avg_american_odds": 400, "book_count": 2, "ev_pct": 13.0, "model_prob": 0.23, "implied_prob": 0.20},
+            {"pick_id": "ne_u1", "market": "player_receptions", "entity": "NE_U1", "team": "NE", "side": "Under", "line": 1.5, "avg_american_odds": 120, "book_count": 3, "ev_pct": 11.0, "model_prob": 0.50, "implied_prob": 0.45},
+            {"pick_id": "ne_u2", "market": "player_receptions", "entity": "NE_U2", "team": "NE", "side": "Under", "line": 2.5, "avg_american_odds": 110, "book_count": 3, "ev_pct": 10.5, "model_prob": 0.52, "implied_prob": 0.476},
+            {"pick_id": "ne_u3", "market": "player_receptions", "entity": "NE_U3", "team": "NE", "side": "Under", "line": 2.5, "avg_american_odds": 105, "book_count": 3, "ev_pct": 10.2, "model_prob": 0.53, "implied_prob": 0.488},
+            {"pick_id": "min_o1", "market": "player_reception_yds", "entity": "MIN_WR", "team": "MIN", "side": "Over", "line": 65.5, "avg_american_odds": -110, "book_count": 3, "ev_pct": 7.0, "model_prob": 0.56, "implied_prob": 0.524},
             {"pick_id": "m3", "market": "totals", "entity": "MIN@NE", "side": "Under", "line": 39.5, "avg_american_odds": -110, "book_count": 4, "ev_pct": 5.5, "model_prob": 0.55, "implied_prob": 0.524},
             {"pick_id": "m4", "market": "spreads", "entity": "MIN", "side": "Away", "line": -4.5, "avg_american_odds": -112, "book_count": 3, "ev_pct": 4.5, "model_prob": 0.55, "implied_prob": 0.528},
         ]
         top5 = ppe.select_top_singles(cands, top_n=5)
         self.assertEqual(len(top5), 5)
-        alt_cnt = sum(1 for c in top5 if c["market"].endswith("_alternate"))
-        self.assertLessEqual(alt_cnt, 1)
+        self.assertLessEqual(sum(1 for c in top5 if c["market"].endswith("_alternate")), 1)
+        # Diversification caps: <=2 same (team, mkt, side), <=3 same mkt, <=3 same team player props
+        self.assertLessEqual(sum(1 for c in top5 if (c.get("team", ""), c["market"].replace("_alternate", ""), c["side"]) == ("NE", "player_receptions", "Under")), 2)
+        self.assertLessEqual(sum(1 for c in top5 if c["market"].startswith("player_") and c.get("team", "") == "NE"), 3)
         for c in top5:
             self.assertGreaterEqual(c["avg_american_odds"], -135)
             self.assertLessEqual(c["avg_american_odds"], 155)
             self.assertGreaterEqual(c["book_count"], 2)
 
-        # Low-total < 41.5 negative target-cannibalization correlation
-        rho = ppe._pair_correlation(cands[3], cands[4], game_total_line=39.5)
-        self.assertEqual(rho, -0.12)
+        # Positive common-game-script correlation (+0.18) for two same-team player Unders
+        rho_under = ppe._pair_correlation(cands[3], cands[4], game_total_line=39.5)
+        self.assertEqual(rho_under, 0.18)
 
-        # Backup-QB SGP guard: reject 2+ pass-catcher Overs on NE when NE QB1 is OUT
-        ne_overs = [
-            {**cands[0], "pick_label": "WR1 Over 49.5"},
-            {**cands[3], "pick_label": "WR2 Over 39.5"},
-        ]
-        self.assertIsNone(ppe.build_optimal_sgp_parlay(ne_overs, stake_units=0.25, qb1_out_teams={"NE"}, game_total_line=39.5))
+        # Low-total < 41.5 negative target-cannibalization for same-team Overs
+        ne_over_1 = {**cands[0], "pick_label": "WR1 Over 49.5"}
+        ne_over_2 = {"pick_id": "o2", "market": "player_receptions", "entity": "TE1", "team": "NE", "side": "Over", "line": 3.5, "avg_american_odds": -110, "implied_prob": 0.524, "model_prob": 0.56}
+        self.assertEqual(ppe._pair_correlation(ne_over_1, ne_over_2, game_total_line=39.5), -0.12)
+
+        # SGP cap: max 1 receiving leg per (team, direction) (blocks both 2 Overs and 2 Unders)
+        self.assertIsNone(ppe.build_optimal_sgp_parlay([ne_over_1, ne_over_2], stake_units=0.25, qb1_out_teams={"NE"}, game_total_line=39.5))
+        self.assertIsNone(ppe.build_optimal_sgp_parlay([cands[3], cands[4]], stake_units=0.25, game_total_line=39.5))
 
     def test_syllable_expanded_dp_silence_alignment(self):
         # Digit-heavy beat 2 should get far higher syllable weight than plain words
@@ -413,6 +469,25 @@ class TestMultiSnapshotAndCopula(unittest.TestCase):
                 wf.setframerate(rate)
                 wf.writeframes(pcm.tobytes())
             durs = rps.compute_n_scene_durations(segs, wav_p, n_scenes=7)
+
+            # Also verify 1.14x pitch-preserving tempo pass compresses duration and preserves DP valley sync
+            sped_pcm = rps.clean_pcm_audio(rps.apply_tempo_to_pcm(pcm.tobytes(), tempo=1.14, sample_rate=rate), sample_rate=rate)
+            sped_wav = Path(tmp) / "dp_test_114.wav"
+            with wave.open(str(sped_wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(rate)
+                wf.writeframes(sped_pcm)
+            sped_durs = rps.compute_n_scene_durations(segs, sped_wav, n_scenes=7)
+            self.assertAlmostEqual(sum(sped_durs), sum(durs) / 1.14, delta=0.45)
+            sped_samples = array("h")
+            sped_samples.frombytes(sped_pcm)
+            valleys, _, _ = rps.detect_silence_valleys(sped_samples, rate, min_ms=140)
+            self.assertGreaterEqual(len(valleys), 6)
+            cum_s = 0.0
+            for i in range(6):
+                cum_s += sped_durs[i]
+                self.assertTrue(any(v[0] <= cum_s <= v[1] for v in valleys), msg=f"cut {cum_s} not in valleys {valleys}")
 
         self.assertEqual(len(durs), 7)
         cum = 0.0

@@ -135,6 +135,13 @@ MARKET_LABELS = {
     "player_receptions": "Receptions",
 }
 
+DISCRETE_COUNT_MARKETS = {
+    "player_receptions",
+    "player_pass_completions",
+    "player_pass_tds",
+    "player_rush_attempts",
+}
+
 
 # ---------------------------------------------------------------------------
 # Basic numeric, odds, and timezone helpers
@@ -849,6 +856,7 @@ def load_player_history(season: int, week: int, target_teams: set[str], offline_
             "player_games": {},
             "player_snaps": {},
             "team_qb1": {},
+            "team_l1_qb": {},
             "ftn_usage": {},
             "team_box_rate": {},
             "def_tiers": {},
@@ -859,6 +867,7 @@ def load_player_history(season: int, week: int, target_teams: set[str], offline_
     player_games: dict[str, list[dict]] = defaultdict(list)
     player_id_to_norm: dict[str, str] = {}
     qb_attempts: dict[tuple[str, str], float] = defaultdict(float)
+    qb_week_attempts: dict[tuple[str, int, str], float] = defaultdict(float)
     all_snap_rows: list[dict] = []
 
     for s in seasons_to_load:
@@ -909,6 +918,7 @@ def load_player_history(season: int, week: int, target_teams: set[str], offline_
                 player_id_to_norm[rec["player_id"]] = norm_n
             if s_val == season and pos == "QB" and atts > 0 and tm:
                 qb_attempts[(tm, norm_n)] += atts
+                qb_week_attempts[(tm, w_val, norm_n)] += atts
             player_games[norm_n].append(rec)
 
         try:
@@ -926,6 +936,17 @@ def load_player_history(season: int, week: int, target_teams: set[str], offline_
         if tot_atts > best_qb_atts.get(tm, -1.0):
             best_qb_atts[tm] = tot_atts
             team_qb1[tm] = norm_n
+
+    team_l1_max_wk: dict[str, int] = {}
+    for tm, w_val, _ in qb_week_attempts:
+        if w_val > team_l1_max_wk.get(tm, -1):
+            team_l1_max_wk[tm] = w_val
+    team_l1_qb: dict[str, str] = {}
+    best_l1_atts: dict[str, float] = {}
+    for (tm, w_val, norm_n), w_atts in qb_week_attempts.items():
+        if w_val == team_l1_max_wk.get(tm) and w_atts > best_l1_atts.get(tm, -1.0):
+            best_l1_atts[tm] = w_atts
+            team_l1_qb[tm] = norm_n
 
     player_games_joined, player_snaps = left_join_snap_counts_to_player_games(
         dict(player_games), all_snap_rows, target_teams, season, week
@@ -1103,6 +1124,7 @@ def load_player_history(season: int, week: int, target_teams: set[str], offline_
         "player_games": player_games_joined,
         "player_snaps": player_snaps,
         "team_qb1": team_qb1,
+        "team_l1_qb": team_l1_qb,
         "ftn_usage": ftn_usage,
         "def_tiers": def_tiers,
         "pfr_def": pfr_def,
@@ -1258,6 +1280,63 @@ def _team_recent_games(all_games: list[dict], team_abbr: str, season: int, week:
     return rows
 
 
+def classify_qb1_out_status(
+    team_qb1: dict[str, str],
+    team_l1_qb: dict[str, str],
+    out_players: dict[str, dict],
+) -> tuple[set[str], set[str]]:
+    """
+    Distinguish newly-OUT QB1s (started team's L1 completed game) from already-priced
+    backup QBs (QB1 already missed L1).
+    """
+    newly_out_qb_teams: set[str] = set()
+    backup_active_teams: set[str] = set()
+    for tm, qb1_norm in (team_qb1 or {}).items():
+        if qb1_norm in out_players:
+            l1_qb = (team_l1_qb or {}).get(tm, "")
+            if l1_qb and l1_qb != qb1_norm:
+                backup_active_teams.add(tm)
+            else:
+                newly_out_qb_teams.add(tm)
+    return newly_out_qb_teams, backup_active_teams
+
+
+def discrete_count_cdf(counts: list[float], line: float, side: str) -> float:
+    """
+    Non-negative Negative-Binomial count CDF (zero probability mass below 0).
+    Returns P(X <= floor(line)) for Under and 1 - P(X <= floor(line)) for Over.
+    """
+    if not counts:
+        return 0.5
+    n = len(counts)
+    mu = max(0.05, sum(counts) / n)
+    sample_var = (sum((x - mu) ** 2 for x in counts) / (n - 1)) if n >= 2 else (mu * 1.15)
+    var = max(mu * 1.15, sample_var)
+    r = (mu * mu) / max(1e-6, var - mu)
+    p = clamp(r / (r + mu), 1e-6, 1.0 - 1e-6)
+
+    k_max = int(math.floor(float(line)))
+    if k_max < 0:
+        p_under = 0.0
+    else:
+        lg_r = math.lgamma(r)
+        log_p = math.log(p)
+        log_1mp = math.log(1.0 - p)
+        p_under = 0.0
+        for k in range(0, k_max + 1):
+            log_pmf = math.lgamma(k + r) - lg_r - math.lgamma(k + 1) + r * log_p + k * log_1mp
+            p_under += math.exp(log_pmf)
+        p_under = clamp(p_under, 0.0, 1.0)
+    return p_under if side == "Under" else (1.0 - p_under)
+
+
+def soft_saturate_ev(raw_ev_pct: float) -> float:
+    """Smoothly saturate single-leg EV above 10% (asymptote ~14%) instead of a flat clip."""
+    if raw_ev_pct <= 10.0:
+        return raw_ev_pct
+    return 10.0 + 4.0 * math.tanh((raw_ev_pct - 10.0) / 6.0)
+
+
 def score_quote_candidate(
     quote: dict,
     game: dict,
@@ -1287,6 +1366,8 @@ def score_quote_candidate(
     l5_hits: list[float] = []
     l10_hits: list[float] = []
     sim_hits: list[float] = []
+    last10_vals: list[float] = []
+    is_discrete_count = False
     sim_tier_label = "Mid-12"
     player_team = ""
     opp_team = ""
@@ -1296,7 +1377,8 @@ def score_quote_candidate(
     ftn_usage = history.get("ftn_usage", {})
     pfr_def = history.get("pfr_def", {})
     team_qb1 = history.get("team_qb1", {})
-    qb1_out_teams = {tm for tm, qb_norm in team_qb1.items() if qb_norm in out_players}
+    team_l1_qb = history.get("team_l1_qb", {})
+    newly_out_qb_teams, backup_active_teams = classify_qb1_out_status(team_qb1, team_l1_qb, out_players)
 
     if market in ("spreads", "totals"):
         player_team = entity if market == "spreads" else home
@@ -1351,12 +1433,22 @@ def score_quote_candidate(
                     hit = 1.0 - hit
                 l5_hits.append(hit)
 
-        # Weather & QB1 OUT context
+        # Weather & smart QB1 OUT recency context
         usage_score = 0.50
         def_matchup_score = 0.50
         wind_adj = float(weather.get("wind_adj_pts", 0.0))
-        qb1_out_cnt = sum(1 for t in (away, home) if t in qb1_out_teams)
-        qb_total_pen = -3.5 * qb1_out_cnt
+        open_tot_line = None
+        if prior_snapshots:
+            for q0 in prior_snapshots[0].get("quotes", []):
+                if q0.get("market") == "totals":
+                    open_tot_line = float(q0["line"])
+                    break
+        tot_already_dropped = open_tot_line is not None and (open_tot_line - line) >= 2.0
+        newly_out_cnt = sum(1 for t in (away, home) if t in newly_out_qb_teams)
+        backup_cnt = sum(1 for t in (away, home) if t in backup_active_teams)
+        apply_tot_qb_pen = newly_out_cnt > 0 and not tot_already_dropped
+        qb_total_pen = -1.5 * newly_out_cnt if apply_tot_qb_pen else 0.0
+
         if market == "totals":
             eff_delta = wind_adj + qb_total_pen
             if side == "Under":
@@ -1364,12 +1456,18 @@ def score_quote_candidate(
             else:
                 weather_score = clamp(0.50 - (-eff_delta) * 0.10, 0.15, 0.75)
         else:
-            if player_team in qb1_out_teams:
-                usage_score = 0.36
-            elif opp_team in qb1_out_teams:
-                usage_score = 0.64
+            if player_team in newly_out_qb_teams:
+                usage_score = 0.44
+            elif opp_team in newly_out_qb_teams:
+                usage_score = 0.56
             weather_score = 0.50
-        qb_note = f" | QB1 Out ({qb_total_pen:+.1f} pt)" if (market == "totals" and qb1_out_cnt > 0) else ""
+
+        if market == "totals" and apply_tot_qb_pen:
+            qb_note = f" | New QB1 Out ({qb_total_pen:+.1f} pt)"
+        elif backup_cnt > 0:
+            qb_note = " | Backup QB Active"
+        else:
+            qb_note = ""
         context_note = f"{weather['venue']} {weather['wind_mph']:.0f}mph {weather['temp_f']}F | Opp {opp_tier} Def{qb_note}"
     else:
         stat_col = MARKET_TO_STAT.get(market, "receiving_yards")
@@ -1403,11 +1501,16 @@ def score_quote_candidate(
         last10 = recent_rows[-10:]
         for r in last10:
             val = float(r.get(stat_col, 0.0))
+            last10_vals.append(val)
             hit = 1.0 if (val > line if side == "Over" else val < line) else (0.5 if val == line else 0.0)
             l10_hits.append(hit)
             if tier_map.get(r["opponent"], "Mid-12") == sim_tier_label:
                 sim_hits.append(hit)
         l5_hits = l10_hits[-5:]
+        base_mkt = market.replace("_alternate", "")
+        is_discrete_count = base_mkt in DISCRETE_COUNT_MARKETS or (
+            line <= 8.5 and bool(last10_vals) and all(abs(v - round(v)) < 1e-6 for v in last10_vals)
+        )
 
         # Usage & FTN charting
         avg_tgt_sh = sum(r["target_share"] for r in last10[-5:]) / max(1, len(last10[-5:]))
@@ -1450,7 +1553,12 @@ def score_quote_candidate(
             delta_w = -0.03 * wind_adj
             weather_score = clamp(0.50 + (delta_w if side == "Over" else -delta_w), 0.30, 0.75)
 
-        qb_tag = " | QB1 Out (-15%)" if (not is_rush and player_team in qb1_out_teams) else ""
+        if not is_rush and player_team in newly_out_qb_teams:
+            qb_tag = " | New QB1 Out (-4%)"
+        elif not is_rush and player_team in backup_active_teams:
+            qb_tag = " | Backup QB Active"
+        else:
+            qb_tag = ""
         boost_tag = f" +{int(round(inj_boost * 100))}% InjShare" if inj_boost > 0.01 else ""
         if is_rush:
             context_note = f"Snap {int(round(avg_snap*100))}% | Box {int(round(box_rate*100))}% | MissTkl {miss_tkl:.1f}%{boost_tag}"
@@ -1458,6 +1566,12 @@ def score_quote_candidate(
             context_note = f"OffScript {int(round(oop_rate*100))}% | Def Cmp {cmp_allowed:.1f}% PR {pr_allowed:.0f}{qb_tag}"
         else:
             context_note = f"1st/2nd Read {int(round(first2_rate*100))}% | TgtSh {int(round(avg_tgt_sh*100))}% | {ypt:.1f} YPT{boost_tag}{qb_tag}"
+
+    # Empirical Consistency Gate: reject contradictory cards (e.g. L5 0/5, L10 1/8)
+    l10_raw_rate = (sum(l10_hits) / len(l10_hits)) if l10_hits else 0.0
+    l5_raw_rate = (sum(l5_hits) / len(l5_hits)) if l5_hits else 0.0
+    if not (l10_raw_rate >= 0.40 and (l5_raw_rate >= 0.40 or l10_raw_rate >= 0.50)):
+        return None
 
     # Empirical-Bayes shrunk hit rates (raw percentages kept intact for card display)
     def _shrunk_rate(hits: list[float], prior_p: float) -> tuple[float, float, str]:
@@ -1473,6 +1587,15 @@ def score_quote_candidate(
     l5_score, l5_pct, l5_rec = _shrunk_rate(l5_hits, devig_imp)
     l10_score, l10_pct, l10_rec = _shrunk_rate(l10_hits, devig_imp)
     sim_score, sim_pct, sim_rec = _shrunk_rate(sim_hits, l10_score)
+
+    if is_discrete_count and last10_vals:
+        nb_prob = discrete_count_cdf(last10_vals, line, side)
+        lap_l10 = (sum(l10_hits) + 1.0) / (len(l10_hits) + 2.0)
+        lap_l5 = (sum(l5_hits) + 1.0) / (len(l5_hits) + 2.0)
+        emp_blend = 0.60 * lap_l10 + 0.40 * lap_l5
+        count_blended = clamp(0.65 * nb_prob + 0.35 * emp_blend, 0.01, 0.99)
+        l5_score = count_blended
+        l10_score = count_blended
 
     # Multi-snapshot line-movement & consensus-vs-best-book score
     hist_points: list[dict] = []
@@ -1516,28 +1639,30 @@ def score_quote_candidate(
     }
 
     weighted_raw = sum(weights.get(k, 0.0) * v for k, v in feature_scores.items())
-    # Bayesian market shrinkage: 25%/75% standard markets, 18%/82% alternate markets
-    is_alt = market.endswith("_alternate")
-    model_w = 0.18 if is_alt else 0.25
-    model_prob = clamp(model_w * weighted_raw + (1.0 - model_w) * devig_imp, 0.01, 0.92)
 
-    # Starting QB1 OUT penalties (applied after market blending)
-    if market == "totals":
-        qb_out_cnt = sum(1 for t in (away, home) if t in qb1_out_teams)
-        if qb_out_cnt > 0:
-            shift = 0.08 * qb_out_cnt
-            model_prob = clamp(model_prob - shift if side == "Over" else model_prob + shift, 0.01, 0.92)
-    elif market.startswith("player_") and "rush" not in market and player_team in qb1_out_teams:
+    # Pre-shrinkage newly-OUT QB1 adjustments (0% extra haircut when backup already started L1)
+    if market == "totals" and apply_tot_qb_pen:
+        shift = 0.035 * newly_out_cnt
+        weighted_raw = clamp(weighted_raw - shift if side == "Over" else weighted_raw + shift, 0.01, 0.95)
+    elif market.startswith("player_") and "rush" not in market and player_team in newly_out_qb_teams:
         if side == "Over":
-            model_prob = clamp(model_prob * 0.85, 0.01, 0.92)
+            weighted_raw = clamp(weighted_raw * 0.96, 0.01, 0.95)
         else:
-            model_prob = clamp(1.0 - (1.0 - model_prob) * 0.85, 0.01, 0.92)
+            weighted_raw = clamp(1.0 - (1.0 - weighted_raw) * 0.96, 0.01, 0.95)
+
+    # Tighter Bayesian market shrinkage: 20%/80% standard markets, 15%/85% alternate markets
+    is_alt = market.endswith("_alternate")
+    model_w = 0.15 if is_alt else 0.20
+    model_prob = clamp(model_w * weighted_raw + (1.0 - model_w) * devig_imp, 0.01, 0.92)
 
     avg_dec = american_to_decimal(quote["avg_american_odds"])
     best_dec = american_to_decimal(quote["best_american_odds"])
-    # Cap single-leg EV at realistic +15.0% market-efficiency bound
-    model_prob = min(model_prob, min(0.92, 1.15 / avg_dec))
-    ev_pct = (model_prob * avg_dec - 1.0) * 100.0
+    raw_ev_pct = (model_prob * avg_dec - 1.0) * 100.0
+    if raw_ev_pct > 10.0:
+        ev_pct = soft_saturate_ev(raw_ev_pct)
+        model_prob = clamp((1.0 + ev_pct / 100.0) / avg_dec, 0.01, 0.92)
+    else:
+        ev_pct = raw_ev_pct
     best_ev_pct = (model_prob * best_dec - 1.0) * 100.0
 
     # Quarter-Kelly sizing (0.50u to 1.50u) on official Avg Odds
@@ -1597,7 +1722,10 @@ def select_top_singles(scored_candidates: list[dict], top_n: int = 5) -> list[di
     """
     Select top N distinct (player/entity or team/market) single bets prioritized by +EV.
     Restricts candidates to realistic main-line odds [-135, +155], >= 2 books (>= 3 preferred),
-    prioritizes standard markets, and allows at most 1 alternate-market leg.
+    allows at most 1 alternate-market leg, and enforces portfolio diversification:
+      - Max 2 picks sharing (team, market_key, direction)
+      - Max 3 picks sharing market_key
+      - Max 3 player-prop picks from the same team
     """
     playable = [
         c
@@ -1619,15 +1747,32 @@ def select_top_singles(scored_candidates: list[dict], top_n: int = 5) -> list[di
     selected: list[dict] = []
     seen_player_base_mkt: set[tuple[str, str]] = set()
     alt_count = 0
+    team_mkt_side_counts: dict[tuple[str, str, str], int] = defaultdict(int)
+    mkt_counts: dict[str, int] = defaultdict(int)
+    team_prop_counts: dict[str, int] = defaultdict(int)
+
     for c in ordered:
         is_alt = str(c.get("market", "")).endswith("_alternate")
         if is_alt and alt_count >= 1:
             continue
         base_mkt = c["market"].replace("_alternate", "")
+        tm = str(c.get("team", ""))
+        side = str(c.get("side", ""))
         key = (normalize_player_name(c["entity"]), base_mkt)
         if key in seen_player_base_mkt:
             continue
+        if team_mkt_side_counts[(tm, base_mkt, side)] >= 2:
+            continue
+        if mkt_counts[base_mkt] >= 3:
+            continue
+        if c["market"].startswith("player_") and tm and team_prop_counts[tm] >= 3:
+            continue
+
         seen_player_base_mkt.add(key)
+        team_mkt_side_counts[(tm, base_mkt, side)] += 1
+        mkt_counts[base_mkt] += 1
+        if c["market"].startswith("player_") and tm:
+            team_prop_counts[tm] += 1
         selected.append(c)
         if is_alt:
             alt_count += 1
@@ -1705,7 +1850,17 @@ def _pair_correlation(leg_a: dict, leg_b: dict, game_total_line: float = 44.0) -
     elif pair == ("spreads", "totals"):
         base = 0.12
 
-    return clamp(base * sa * sb, -0.75, 0.75)
+    rho = clamp(base * sa * sb, -0.75, 0.75)
+    # Two Under legs from the same offense share common low-volume game-script correlation
+    if (
+        same_team
+        and ma.startswith("player_")
+        and mb.startswith("player_")
+        and leg_a.get("side") == "Under"
+        and leg_b.get("side") == "Under"
+    ):
+        rho = max(rho, 0.18)
+    return rho
 
 
 def build_correlation_matrix(legs: list[dict], game_total_line: float = 44.0) -> np.ndarray:
@@ -1782,6 +1937,15 @@ def build_optimal_sgp_parlay(
     for r in range(2, k_total + 1):
         for idxs in itertools.combinations(range(k_total), r):
             legs = [singles[i] for i in idxs]
+            # Max 1 receiving leg (player_receptions / player_reception_yds) per (team, direction)
+            rec_team_side_counts: dict[tuple[str, str], int] = defaultdict(int)
+            for l in legs:
+                bm = str(l.get("market", "")).replace("_alternate", "")
+                if bm in ("player_reception_yds", "player_receptions"):
+                    rec_team_side_counts[(str(l.get("team", "")), str(l.get("side", "")))] += 1
+            if any(cnt > 1 for cnt in rec_team_side_counts.values()):
+                continue
+
             if qb1_out:
                 rec_over_counts: dict[str, int] = defaultdict(int)
                 for l in legs:
