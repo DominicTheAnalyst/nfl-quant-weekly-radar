@@ -28,7 +28,12 @@ ACTOR_URL = (
     "https://apify.com/dominic_the_analyst/nfl-odds-prop-sgp-calculator"
     "?utm_source=github&utm_medium=weekly_radar&utm_campaign=nfl_quant"
 )
+ACTOR2_URL = (
+    "https://apify.com/dominic_the_analyst/nfl-player-props-hit-rate-sgp-picks"
+    "?utm_source=github&utm_medium=weekly_radar&utm_campaign=nfl_quant"
+)
 TASK_BASE = "https://apify.com/dominic_the_analyst/nfl-odds-prop-sgp-calculator/examples"
+ACTOR2_TASK_BASE = "https://apify.com/dominic_the_analyst/nfl-player-props-hit-rate-sgp-picks/examples"
 USER_AGENT = (
     "Mozilla/5.0 (compatible; Google-Agent; "
     "+https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
@@ -509,15 +514,64 @@ def main() -> int:
     reports_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
+    actor1_task_links_md = "\n".join(
+        [
+            f"- [NFL Stadium Weather & Wind Totals Excel Model]({TASK_BASE}/nfl-stadium-weather-wind-totals-excel)",
+            f"- [Compare FanDuel & DraftKings NFL Odds vs Sharp Pinnacle]({TASK_BASE}/compare-fanduel-draftkings-pinnacle-nfl-odds)",
+            f"- [NFL Same Game Parlay (SGP) Student-t Copula Auditor]({TASK_BASE}/nfl-same-game-parlay-sgp-correlation-auditor)",
+            f"- [Illinois $0.50 Sportsbook Wager Fee Bet-Sizing Calculator]({TASK_BASE}/illinois-nfl-50-cent-wager-fee-stake-optimizer)",
+            f"- [Automated Discord NFL +EV Props & Excel Alert Bot]({TASK_BASE}/automated-discord-nfl-ev-props-alert-bot)",
+            f"- [NFL Player Prop Target-Share & Bayesian Shrinkage Sheet]({TASK_BASE}/nfl-injury-target-share-prop-calculator)",
+            f"- [NFL Kelly Criterion & Mean-CVaR Bankroll Excel Sheet]({TASK_BASE}/nfl-kelly-cvar-bankroll-bet-sizing-sheet)",
+            f"- [MCP AI Agent NFL Odds, Weather & Prop EV Tool]({TASK_BASE}/mcp-ai-agent-nfl-betting-odds-tool)",
+        ]
+    )
+    actor2_task_links_md = "\n".join(
+        [
+            f"- [Thursday Night Football (TNF) Top 5 Props & SGP]({ACTOR2_TASK_BASE}/thursday-night-football-tnf-player-props-sgp)",
+            f"- [Sunday Night Football (SNF) Hit Rate Props & SGP]({ACTOR2_TASK_BASE}/sunday-night-football-snf-player-props-picks)",
+            f"- [Monday Night Football (MNF) Top 5 Props & Bet Card]({ACTOR2_TASK_BASE}/monday-night-football-mnf-props-bet-card)",
+            f"- [NFL WR/TE Receiving Props & FTN 1st-Read Usage API]({ACTOR2_TASK_BASE}/nfl-wr-te-receiving-yards-ftn-first-read-props)",
+            f"- [NFL RB Rushing Yards & Stacked Box Hit-Rate Finder]({ACTOR2_TASK_BASE}/nfl-rb-rushing-yards-stacked-box-props-finder)",
+            f"- [FanDuel & DraftKings Same-Book Copula SGP Builder]({ACTOR2_TASK_BASE}/fanduel-draftkings-same-book-copula-sgp-builder)",
+            f"- [NFL Verified Season Unit Track Record & Brier Audit]({ACTOR2_TASK_BASE}/nfl-verified-season-unit-ledger-brier-audit)",
+            f"- [Query NFL Player Props & FTN Usage via MCP Agent]({ACTOR2_TASK_BASE}/mcp-ai-agent-nfl-player-props-hit-rate-api)",
+        ]
+    )
+    previews_md = (
+        "## Live Apify Actor Previews\n\n"
+        "### Actor #1 — 6-Tab Excel Engine (`Executive_Summary` & `3Book_Validation_Board`)\n\n"
+        "![Actor #1 Executive Summary and 3-Book Validation Board Preview](assets/actor1_excel_preview.png)\n\n"
+        "### Actor #2 — Dark-Mode Primetime Bet Card & Same-Book Copula SGP (`NFL_Primetime_Bet_Card.html`)\n\n"
+        "![Actor #2 Dark-Mode Primetime Bet Card Preview](assets/actor2_bet_card_preview.png)"
+    )
+
     games = fetch_upcoming_games(offline_demo=args.offline_demo)
     if not games:
         offseason_md = (
             "# NFL Weekly Stadium Weather, 3-Book EV & SGP Copula Radar\n\n"
             f"*Last checked via GitHub Actions (`{stamp}`): no upcoming NFL slate within 9 days.*\n\n"
-            f"[NFL Prop EV, 3-Book Odds & SGP Calculator Excel]({ACTOR_URL})\n"
+            "**Run Both Production NFL Quant & MCP Actors on Apify Store:**\n"
+            f"- **Actor #1 (6-Tab Excel & Full-Slate Weather Engine):** [NFL Prop EV, 3-Book Odds & SGP Calculator Excel]({ACTOR_URL})\n"
+            f"- **Actor #2 (Zero-Key Primetime Props, FTN Usage & MCP API):** [NFL Player Props Hit Rate, FTN Usage & SGP Picks API]({ACTOR2_URL})\n\n"
+            f"{previews_md}\n\n"
+            "## Direct Use-Case Presets (16 Live Apify & MCP Tasks)\n\n"
+            "### Actor #1: Full-Slate Weather, 3-Book EV & 6-Tab Excel (8 Tasks)\n\n"
+            f"{actor1_task_links_md}\n\n"
+            "### Actor #2: Zero-Key Primetime Props, FTN Usage & Same-Book SGP (8 Tasks)\n\n"
+            f"{actor2_task_links_md}\n"
         )
         (repo_root / "README.md").write_text(offseason_md, encoding="utf-8")
         (reports_dir / "latest_nfl_weather_ev_radar.md").write_text(offseason_md, encoding="utf-8")
+        ledger_path = repo_root / "data" / "picks_ledger.json"
+        if ledger_path.exists():
+            try:
+                from tuesday_audit_and_calibrate import embed_ledger_in_readme, summarize_ledger
+
+                ledger_data = json.loads(ledger_path.read_text(encoding="utf-8"))
+                embed_ledger_in_readme(repo_root / "README.md", summarize_ledger(ledger_data))
+            except Exception:
+                pass
         (reports_dir / "social_digest.md").write_text(
             f"# Ready-to-Share Quant Digest ({stamp})\n\nNo upcoming NFL games scheduled in the next 9 days.\n\n{ACTOR_URL}\n",
             encoding="utf-8",
@@ -638,25 +692,15 @@ def main() -> int:
         )
     table_md = "\n".join(table_lines)
 
-    task_links_md = "\n".join(
-        [
-            f"- [NFL Stadium Weather & Wind Totals Excel Model]({TASK_BASE}/nfl-stadium-weather-wind-totals-excel)",
-            f"- [Compare FanDuel & DraftKings NFL Odds vs Sharp Pinnacle]({TASK_BASE}/compare-fanduel-draftkings-pinnacle-nfl-odds)",
-            f"- [NFL Same Game Parlay (SGP) Student-t Copula Auditor]({TASK_BASE}/nfl-same-game-parlay-sgp-correlation-auditor)",
-            f"- [Illinois $0.50 Sportsbook Wager Fee Bet-Sizing Calculator]({TASK_BASE}/illinois-nfl-50-cent-wager-fee-stake-optimizer)",
-            f"- [Automated Discord NFL +EV Props & Excel Alert Bot]({TASK_BASE}/automated-discord-nfl-ev-props-alert-bot)",
-            f"- [NFL Player Prop Target-Share & Bayesian Shrinkage Sheet]({TASK_BASE}/nfl-injury-target-share-prop-calculator)",
-            f"- [NFL Kelly Criterion & Mean-CVaR Bankroll Excel Sheet]({TASK_BASE}/nfl-kelly-cvar-bankroll-bet-sizing-sheet)",
-            f"- [MCP AI Agent NFL Odds, Weather & Prop EV Tool]({TASK_BASE}/mcp-ai-agent-nfl-betting-odds-tool)",
-        ]
-    )
-
     report_md = f"""# NFL Weekly Stadium Weather, 3-Book EV & SGP Copula Radar
 
 *Auto-updated via GitHub Actions (`{stamp}`) using open-source `nflverse` data and live keyless NOAA `api.weather.gov` stadium forecasts.*
 
-**Run the Full 6-Tab Excel (`.xlsx`) Engine & Multi-Book Line Shopper on Apify Store:**
-[NFL Prop EV, 3-Book Odds & SGP Calculator Excel]({ACTOR_URL})
+**Run Both Production NFL Quant & MCP Actors on Apify Store:**
+- **Actor #1 (6-Tab Excel & Full-Slate Weather Engine):** [NFL Prop EV, 3-Book Odds & SGP Calculator Excel]({ACTOR_URL})
+- **Actor #2 (Zero-Key Primetime Props, FTN Usage & MCP API):** [NFL Player Props Hit Rate, FTN Usage & SGP Picks API]({ACTOR2_URL})
+
+{previews_md}
 
 ## Executive Weather & Calibration Briefing
 
@@ -668,9 +712,15 @@ Fitted out-of-sample across 1,184 historical `nflverse` games (2021-2025 Weeks 4
 
 {table_md}
 
-## Direct Use-Case Presets (Google & MCP Ready)
+## Direct Use-Case Presets (16 Live Apify & MCP Tasks)
 
-{task_links_md}
+### Actor #1: Full-Slate Weather, 3-Book EV & 6-Tab Excel (8 Tasks)
+
+{actor1_task_links_md}
+
+### Actor #2: Zero-Key Primetime Props, FTN Usage & Same-Book SGP (8 Tasks)
+
+{actor2_task_links_md}
 """
 
     (repo_root / "README.md").write_text(report_md, encoding="utf-8")
