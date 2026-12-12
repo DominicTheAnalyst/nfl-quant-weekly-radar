@@ -421,6 +421,139 @@ class TestSafeZonesSyncAndHubVideo(unittest.TestCase):
             self.assertIn(rhv.ACTOR1_HUB_URL, md_txt)
             self.assertIn(rhv.GITHUB_LEDGER_URL, md_txt)
             self.assertIn("Pinned Comment Copy", md_txt)
+            # Every YouTube chapter must be >= 10.0s
+            self.assertGreaterEqual(len(res["chapters"]), 3)
+            for st_sec, _title, ch_dur in res["chapters"]:
+                self.assertGreaterEqual(ch_dur, 10.0, f"Chapter at {st_sec}s shorter than 10s: {ch_dur}s")
+
+    def test_hub_guided_cuts_reuse_audio_chapters_and_opt_in_youtube_upload(self):
+        # 1. Valid >=10s chapter grouping & short-chapter merge guard
+        synced_durs = [7.07, 11.05, 10.12, 11.68, 6.52, 8.357]
+        ch = rhv.build_valid_youtube_chapters(synced_durs)
+        self.assertEqual([c[0] for c in ch], [0, 18, 28, 40])
+        for _, _, dur in ch:
+            self.assertGreaterEqual(dur, 10.0)
+
+        short_ch = rhv.build_valid_youtube_chapters([4.0, 4.0, 5.0, 12.0, 6.0, 6.0])
+        for _, _, dur in short_ch:
+            self.assertGreaterEqual(dur, 10.0)
+
+        # 2. Guided valley snapping + in-place MP4/WAV reuse_audio (0 TTS calls)
+        rate = 24000
+        burst_durs = [2.0, 2.2, 2.2, 2.4, 2.0, 2.2]
+        gap = 0.25
+        pcm = array("h")
+        val_mids: list[float] = []
+        t_cur = 0.0
+        for idx, bd in enumerate(burst_durs):
+            for k in range(int(round(bd * rate))):
+                pcm.append(int(12000 * math.sin(2.0 * math.pi * 220.0 * k / rate)))
+            t_cur += bd
+            if idx < len(burst_durs) - 1:
+                val_mids.append(round(t_cur + gap / 2.0, 3))
+                pcm.extend([0] * int(round(gap * rate)))
+                t_cur += gap
+        pcm.extend([0] * int(round(0.20 * rate)))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            src_wav = tmp_dir / "src.wav"
+            with wave.open(str(src_wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(rate)
+                wf.writeframes(pcm.tobytes())
+
+            targets = [round(m + 0.08, 2) for m in val_mids]
+            guided = rhv.compute_guided_scene_durations(src_wav, targets, n_scenes=6)
+            self.assertEqual(len(guided), 6)
+            cum = 0.0
+            for i, expected_mid in enumerate(val_mids):
+                cum = round(cum + guided[i], 3)
+                self.assertAlmostEqual(cum, expected_mid, delta=0.03)
+
+            # Reuse WAV -> MP4, then reuse that MP4 in-place -> same MP4
+            out_mp4 = tmp_dir / "hub.mp4"
+            out_md = tmp_dir / "hub_meta.md"
+            r1 = rhv.run_hub_video_pipeline(
+                assets_dir=REPO_ROOT / "assets",
+                scenes_dir=tmp_dir / "scenes",
+                out_mp4=out_mp4,
+                out_metadata=out_md,
+                use_chrome=False,
+                reuse_audio=src_wav,
+                cut_targets=targets,
+            )
+            self.assertTrue(r1["has_tts"])
+            self.assertTrue(out_mp4.exists() and out_mp4.stat().st_size > 10_000)
+
+            r2 = rhv.run_hub_video_pipeline(
+                assets_dir=REPO_ROOT / "assets",
+                scenes_dir=tmp_dir / "scenes",
+                out_mp4=out_mp4,
+                out_metadata=out_md,
+                use_chrome=False,
+                reuse_audio=out_mp4,  # In-place MP4 audio reuse must not clobber input
+                cut_targets=targets,
+            )
+            self.assertTrue(r2["has_tts"])
+            self.assertTrue(out_mp4.exists() and out_mp4.stat().st_size > 10_000)
+
+            # 3. Parse metadata + mocked opt-in YouTube upload
+            meta = rhv.parse_hub_metadata_for_upload(out_md)
+            self.assertEqual(meta["title"], rhv.HUB_VIDEO_TITLE)
+            self.assertEqual(meta["category_id"], "17")
+            self.assertIn(rhv.ACTOR2_HUB_URL, meta["description"].splitlines()[0])
+            self.assertIn(rhv.ACTOR1_HUB_URL, meta["description"].splitlines()[1])
+            self.assertGreaterEqual(len(meta["tags"]), 5)
+
+            # Skips cleanly when YOUTUBE_* env vars are absent
+            with patch.dict(os.environ, {}, clear=True):
+                self.assertIsNone(rhv.upload_hub_video_youtube(out_mp4, out_md, privacy="public"))
+
+            # Mocked OAuth + resumable upload + playlist routing
+            captured_bodies: list[dict] = []
+
+            class _FakeResp:
+                def __init__(self, payload: dict, headers: dict | None = None):
+                    self._raw = json.dumps(payload).encode("utf-8")
+                    self.headers = headers or {}
+
+                def read(self) -> bytes:
+                    return self._raw
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            def _fake_urlopen(req, timeout=30):
+                url = req.full_url
+                if "oauth2.googleapis.com/token" in url:
+                    return _FakeResp({"access_token": "tok_test"})
+                if "uploadType=resumable" in url:
+                    captured_bodies.append(json.loads(req.data.decode("utf-8")))
+                    return _FakeResp({}, headers={"Location": "https://upload.example.invalid/session1"})
+                if "upload.example.invalid/session1" in url:
+                    return _FakeResp({"id": "hubVid123"})
+                raise AssertionError(f"Unexpected URL: {url}")
+
+            with patch.dict(
+                os.environ,
+                {"YOUTUBE_CLIENT_ID": "cid", "YOUTUBE_CLIENT_SECRET": "csec", "YOUTUBE_REFRESH_TOKEN": "rtok"},
+                clear=True,
+            ), patch("render_hub_video.urllib.request.urlopen", side_effect=_fake_urlopen), patch(
+                "render_hub_video.ensure_playlist_and_add_video"
+            ) as mock_pl:
+                vid = rhv.upload_hub_video_youtube(out_mp4, out_md, privacy="unlisted")
+            self.assertEqual(vid, "hubVid123")
+            self.assertEqual(len(captured_bodies), 1)
+            self.assertEqual(captured_bodies[0]["snippet"]["categoryId"], "17")
+            self.assertEqual(captured_bodies[0]["status"]["privacyStatus"], "unlisted")
+            self.assertFalse(captured_bodies[0]["status"]["selfDeclaredMadeForKids"])
+            self.assertTrue(captured_bodies[0]["status"]["containsSyntheticMedia"])
+            mock_pl.assert_called_once()
 
     def test_workflows_never_reference_local_hub_override_or_personal_email(self):
         import re
@@ -430,6 +563,8 @@ class TestSafeZonesSyncAndHubVideo(unittest.TestCase):
         for wf in wf_files:
             txt = wf.read_text(encoding="utf-8")
             self.assertNotIn("HUB_VIDEO_GEMINI_API_KEY", txt, f"Paid override key leaked into {wf.name}")
+            self.assertNotIn("render_hub_video.py", txt, f"Hub video script should never be wired into {wf.name}")
+            self.assertNotIn("--upload-youtube", txt, f"Opt-in upload flag should never be wired into {wf.name}")
             for email in re.findall(r"[\w.+-]+@[\w.-]+\.\w+", txt):
                 self.assertIn(
                     "dominictheanalyst",

@@ -1,6 +1,6 @@
-# 16:9 Hub Video Upload Metadata (Manual Inspection & Upload)
+# 16:9 Hub Video Upload Metadata (Manual Inspection & Opt-In Upload)
 
-> Do not auto-upload until you inspect `reports/hub_video_nfl_quant_explainer.mp4` locally.
+> Inspect `reports/hub_video_nfl_quant_explainer.mp4` locally before uploading (`--upload-youtube` is strictly opt-in).
 
 ## SEO Video Title (`77` / 100 chars)
 
@@ -17,13 +17,11 @@ Public Tuesday Unit Audit & Calibration Ledger (GitHub): https://github.com/Domi
 
 If you tapped in from a Weather, Primetime 5-Pick, or Tuesday Unit Audit Short, here is how to run both production NFL quantitative engines yourself in ~10 seconds on Apify's free tier (zero Odds API key required for Actor #2).
 
-Chapters (58.0s total):
-0:00 Run Both NFL Quant Engines Free in 10 Seconds
-0:06 Actor #2: Zero-Key Primetime Props & FTN Usage
-0:16 Same-Book Student-t (df=5) Copula SGP Pricing
-0:26 Actor #1: 6-Tab Excel & NOAA Stadium Wind Model
-0:39 Public Tuesday Unit Audit & 3-Step Free Launch
-0:50 Clickable Links & Next Steps
+Chapters (54.8s total):
+0:00 Intro & Actor #2: Zero-Key Primetime Props
+0:18 Same-Book Student-t (df=5) Copula SGP
+0:28 Actor #1: 6-Tab Excel & NOAA Stadium Wind
+0:40 Free 3-Step Launch, Tuesday Audit & Links
 
 What's Inside:
 - Actor #2: 4-book pre-kickoff snapshot (FanDuel, DraftKings, BetMGM, Caesars), zero-target nflverse snap-count denominator, FTN 1st/2nd-read usage, Bayesian shrinkage, Composite Conviction ranking, and 40,000-draw Same-Book Student-t (df=5) Copula SGP with Dark-Mode Bet Card HTML + MCP API.
@@ -48,7 +46,7 @@ Which slate or market do you want added to the weekly Shorts next—TNF, SNF, MN
 
 ## YouTube Studio Upload & Funnel Checklist
 
-- **Resolution / Runtime:** `1920x1080` (16:9 landscape, `30 fps`, `58.0s`)
+- **Resolution / Runtime:** `1920x1080` (16:9 landscape, `30 fps`, `54.8s`)
 - **Category:** `Sports (17)`
 - **Altered / Synthetic Content Disclosure:** Check **Yes** (AI voiceover)
 - **Tags:** `NFL betting model, NFL player props, Same Game Parlay, Student-t Copula, NFL weather model, Excel sports betting, Apify, nflverse, FTN charting`
