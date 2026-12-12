@@ -799,7 +799,7 @@ class TestNarrationGateGradingCalibrationAndRender(unittest.TestCase):
         wc = len(" ".join(segs).split())
         self.assertGreaterEqual(wc, 55)
         self.assertLessEqual(wc, 115)
-        self.assertEqual(segs[6], ppe.PRIMETIME_COMMENT_CTA_BEAT)
+        self.assertEqual(segs[6], ppe.build_primetime_cta_beat(payload))
         self.assertEqual(
             rps.build_youtube_short_title(payload),
             "Vikings vs Patriots TNF: Top 5 +EV Props & Parlay #NFLBetting #Shorts",

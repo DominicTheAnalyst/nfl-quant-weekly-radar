@@ -39,6 +39,8 @@ from generate_weekly_radar import (
     fetch_nws_wind,
     http_get_text,
     team_nickname,
+    verify_shorts_cta,
+    verify_zero_preamble_hook,
 )
 
 ODDS_API_BASE = "https://api.the-odds-api.com/v4/sports/americanfootball_nfl"
@@ -2167,9 +2169,41 @@ def build_optimal_sgp_parlay(
 # ---------------------------------------------------------------------------
 
 PRIMETIME_COMMENT_CTA_BEAT = (
-    "Screenshot the five-leg card and quarter-unit parlay—which leg sells tonight? "
-    "Drop it in the comments, and run the Excel model from my channel page."
+    "Screenshot this five-leg card—comment which leg sells, "
+    "and tap the Related Video or channel profile link."
 )
+
+
+def select_primetime_hook_pick(payload: dict) -> dict | None:
+    """Select the highest-EV verified single from the locked top-5 card (ties broken by conviction rank)."""
+    singles = payload.get("singles") or []
+    if not singles:
+        return None
+    return max(singles[:5], key=lambda s: float(s.get("ev_pct", -999.0)))
+
+
+def hook_entity_label(pick: dict, payload: dict) -> str:
+    """Format a clean spoken entity label for the Scene-1 hook."""
+    mkt = str(pick.get("market", ""))
+    if mkt == "spreads":
+        return f"{team_nickname(str(pick.get('entity', '')))} spread"
+    if mkt == "totals":
+        away_nick = team_nickname(str(payload.get("away_team", "")))
+        home_nick = team_nickname(str(payload.get("home_team", "")))
+        return f"{away_nick} versus {home_nick} total"
+    return str(pick.get("entity", "")).strip()
+
+
+def build_primetime_cta_beat(payload: dict) -> str:
+    """Build Beat-7 closing CTA preserving team nicknames, comment prompt, and Related Video / Profile link."""
+    away_nick = team_nickname(str(payload.get("away_team", "")))
+    home_nick = team_nickname(str(payload.get("home_team", "")))
+    if away_nick and home_nick:
+        return (
+            f"Screenshot this {away_nick} versus {home_nick} card—comment which leg sells, "
+            "and tap the Related Video or channel profile link."
+        )
+    return PRIMETIME_COMMENT_CTA_BEAT
 
 
 def spoken_pick_label(pick_label: str) -> str:
@@ -2212,14 +2246,19 @@ def spotlight_slot_label(reason: str) -> str:
 def build_primetime_fallback_segments(payload: dict) -> list[str]:
     away_nick = team_nickname(str(payload.get("away_team", "")))
     home_nick = team_nickname(str(payload.get("home_team", "")))
-    slot_label = payload.get("slot_label") or spotlight_slot_label(str(payload.get("spotlight_reason", "")))
-    singles = payload["singles"]
-    q_count = payload.get("quote_count")
+    singles = payload.get("singles") or []
+    hook_pick = select_primetime_hook_pick(payload)
 
-    if q_count:
-        beat1 = f"{away_nick} versus {home_nick} {slot_label}: {int(q_count)} lines scanned, five edges locked."
+    if hook_pick and float(hook_pick.get("ev_pct", -999.0)) >= 0.5:
+        ev_val = float(hook_pick["ev_pct"])
+        ent_lbl = hook_entity_label(hook_pick, payload)
+        beat1 = f"Books missed a +{ev_val:.1f}% edge on {ent_lbl} tonight — here's the full quant breakdown."
+    elif hook_pick:
+        win_pct_i = int(round(float(hook_pick["model_prob"]) * 100.0))
+        ent_lbl = hook_entity_label(hook_pick, payload)
+        beat1 = f"{win_pct_i}% model win rate on {ent_lbl} tonight — here's the full quant breakdown."
     else:
-        beat1 = f"{away_nick} versus {home_nick} {slot_label}: five model edges plus one parlay."
+        beat1 = f"5 model edges locked for {away_nick} versus {home_nick} tonight — here's the full quant breakdown."
 
     beats = [beat1]
     for idx, s in enumerate(singles[:5], start=1):
@@ -2241,7 +2280,7 @@ def build_primetime_fallback_segments(payload: dict) -> list[str]:
     while len(beats) < 6:
         beats.append("Live lines scanned across four major US sportsbooks.")
 
-    beats.append(PRIMETIME_COMMENT_CTA_BEAT)
+    beats.append(build_primetime_cta_beat(payload))
     return beats
 
 
@@ -2312,6 +2351,14 @@ def verify_primetime_narration_segments(segments: object, payload: dict) -> tupl
     if not all(isinstance(s, str) and s.strip() for s in segments):
         return False, "empty or non-string segment"
 
+    ok_hook, hook_reason = verify_zero_preamble_hook(segments[0])
+    if not ok_hook:
+        return False, hook_reason
+
+    ok_cta, cta_reason = verify_shorts_cta(segments[6])
+    if not ok_cta:
+        return False, cta_reason
+
     joined = " ".join(s.strip() for s in segments)
     wc = len(joined.split())
     if wc < 45 or wc > 115:
@@ -2375,16 +2422,20 @@ def maybe_gemini_primetime_script(payload: dict, fallback_segments: list[str]) -
         ],
         "parlay": payload.get("parlay"),
     }
+    cta_beat = build_primetime_cta_beat(payload)
     prompt = (
         "You are a sharp NFL quantitative betting analyst writing a fast-paced 7-beat YouTube Short voiceover "
-        "(72-96 words total, ~30-35 seconds spoken, 7 natural conversational sentences mapped 1-to-1 to 7 visual cards). "
+        "(72-105 words total, ~28-36 seconds spoken, 7 natural conversational sentences mapped 1-to-1 to 7 visual cards). "
         'Return strict JSON: {"narration_segments": [b1, b2, b3, b4, b5, b6, b7]}.\n'
         "Rules:\n"
-        "- Beat 1 (7-10 words): Scroll-stopper matchup hook using full team nicknames, slot_label, and quote_count.\n"
+        "- Beat 1 (0.0s-1.5s ZERO-PREAMBLE HOOK): Start IMMEDIATELY on the highest +EV single edge (number in first 5 words; "
+        "NEVER start with 'Here are', 'Welcome', or slow intros). When top ev_pct >= 0.5, format like: "
+        "\"Books missed a +<ev_pct>% edge on <player> tonight — here's the full quant breakdown.\" "
+        "When all ev_pct < 0.5, lead with '<model_prob_pct>% model win rate on <player> tonight — here's the full quant breakdown.'\n"
         "- Beats 2-6 (9-13 words EACH): Single #1 through Single #5 in exact order — use natural spoken stat names "
         "('receiving yards', 'rushing yards', 'passing yards', never 'Alt Rec Yds' or 'E V'), unit stake, and "
         "model_prob_pct win probability plus 'X percent edge' when ev_pct >= 0.5, or 'best line <best_book>' (NEVER speak negative EV) when ev_pct < 0.5.\n"
-        f"- Beat 7 MUST be verbatim: \"{PRIMETIME_COMMENT_CTA_BEAT}\"\n"
+        f'- Beat 7 MUST be verbatim: "{cta_beat}" (NEVER say link in description or link in comments).\n'
         "- CRITICAL: Use ONLY numbers present in the verified JSON below (plus integers 1-7). Never invent stats.\n"
         f"Verified Facts JSON: {json.dumps(fact_bundle)}"
     )

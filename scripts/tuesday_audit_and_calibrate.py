@@ -29,7 +29,13 @@ import urllib.request
 
 from PIL import Image, ImageDraw
 
-from generate_weekly_radar import CHANNEL_CTA_BEAT, USER_AGENT, http_get_text
+from generate_weekly_radar import (
+    CHANNEL_CTA_BEAT,
+    USER_AGENT,
+    http_get_text,
+    verify_shorts_cta,
+    verify_zero_preamble_hook,
+)
 from primetime_picks_engine import (
     MARKET_TO_STAT,
     _canonical_abbr,
@@ -43,9 +49,16 @@ from primetime_picks_engine import (
 )
 from render_and_upload_short import (
     PLAYLIST_TITLE,
+    SAFE_CTA_Y_MAX,
     SAFE_WIDTH,
     SAFE_X_MAX,
     SAFE_X_MIN,
+    SAFE_Y_MAX,
+    SAFE_Y_MIN,
+    SHORTS_BG_HEX,
+    SHORTS_HEIGHT,
+    SHORTS_WIDTH,
+    _draw_text_in_safe_bounds,
     ensure_playlist_and_add_video,
     fit_font,
     maybe_synthesize_tts,
@@ -429,10 +442,7 @@ def build_audit_fallback_segments(summary: dict, calibration: dict) -> list[str]
     lw = summary.get("latest_week") or {"week": 0, "record": "0-0-0", "pnl_units": 0.0, "roi_pct": 0.0}
     top_feat = max(calibration["weights"].items(), key=lambda kv: kv[1])
     return [
-        (
-            f"Tuesday model unit audit: Week {lw['week']} spotlight singles finished {lw['record']} "
-            f"for {lw['pnl_units']:+.2f} units at {lw['roi_pct']:+.1f} percent return."
-        ),
+        f"{lw['record']} ({lw['pnl_units']:+.2f}u) verified last week — here's the audited Tuesday ledger.",
         (
             f"Across {summary['graded_games']} graded primetime games, singles stand at {summary['singles_record']} "
             f"for {summary['singles_pnl']:+.2f} units while Copula SGPs sit at {summary['sgp_pnl']:+.2f} units."
@@ -450,6 +460,12 @@ def verify_audit_narration_segments(segments: object, summary: dict, calibration
         return False, "segment count != 4"
     if not all(isinstance(s, str) and s.strip() for s in segments):
         return False, "empty segment"
+    ok_hook, hook_reason = verify_zero_preamble_hook(segments[0])
+    if not ok_hook:
+        return False, hook_reason
+    ok_cta, cta_reason = verify_shorts_cta(segments[3])
+    if not ok_cta:
+        return False, cta_reason
     joined = " ".join(s.strip() for s in segments)
     wc = len(joined.split())
     if wc < 25 or wc > 140:
@@ -472,9 +488,11 @@ def verify_audit_narration_segments(segments: object, summary: dict, calibration
     for rec in (summary["singles_record"], summary["sgp_record"]):
         for tok in re.findall(r"\d+", rec):
             allowed.add(float(tok))
-    for w_val in calibration["weights"].values():
+    for fk, w_val in calibration["weights"].items():
         allowed.add(round(float(w_val) * 100.0, 1))
         allowed.add(round(float(w_val) * 100.0, 0))
+        for tok in re.findall(r"\d+", str(fk)):
+            allowed.add(float(tok))
 
     unwrapped = re.sub(r"(?<=\d),(?=\d{3}\b)", "", joined)
     for tok in re.findall(r"\d+(?:\.\d+)?", unwrapped):
@@ -484,26 +502,133 @@ def verify_audit_narration_segments(segments: object, summary: dict, calibration
     return True, "ok"
 
 
+def render_audit_hook_scene(payload: dict, out_png: Path) -> dict[str, tuple[int, int, int, int]]:
+    """
+    Render Tuesday Audit Scene 1 (0.0s-1.5s) leading with the verified record and unit P&L
+    strictly inside YouTube Shorts safe bounds (x=72..888, y=210..1400).
+    Returns exact bounding boxes for automated safe-zone tests.
+    """
+    summary = payload["summary"]
+    weights = payload["weights"]
+    lw = summary.get("latest_week") or {"week": 0, "record": "0-0-0", "pnl_units": 0.0, "roi_pct": 0.0}
+
+    img = Image.new("RGB", (SHORTS_WIDTH, SHORTS_HEIGHT), SHORTS_BG_HEX)
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([(0, 0), (SHORTS_WIDTH, 18)], fill="#1C2541")
+    draw.rectangle([(0, 0), (int(round(SHORTS_WIDTH * 0.25)), 18)], fill="#00D4AA")
+
+    bounds: dict[str, tuple[int, int, int, int]] = {}
+    inner_l = SAFE_X_MIN + 26
+    inner_r = SAFE_X_MAX - 26
+    inner_w = inner_r - inner_l
+    cx = (SAFE_X_MIN + SAFE_X_MAX) // 2
+
+    eyebrow = f"DOMINIC THE ANALYST  •  WEEK {lw['week']} TUESDAY AUDIT"
+    f_eye = fit_font(draw, eyebrow, SAFE_WIDTH, 24, 15, bold=True)
+    bounds["eyebrow"] = _draw_text_in_safe_bounds(draw, SAFE_X_MIN, 212, eyebrow, "#00D4AA", f_eye)
+
+    is_pos = float(lw["pnl_units"]) >= 0.0
+    hero_bg = "#103537" if is_pos else "#3B1826"
+    hero_out = "#00F5C4" if is_pos else "#FF6B6B"
+    stat_col = "#00F5C4" if is_pos else "#FF8585"
+    pill_bg = "#0B2427" if is_pos else "#24101C"
+
+    # Hero Verified P&L Block (x=72..888, y=248..608; hero text y>=268 >= 220)
+    hero_box = (SAFE_X_MIN, 248, SAFE_X_MAX, 608)
+    draw.rounded_rectangle([(hero_box[0], hero_box[1]), (hero_box[2], hero_box[3])], radius=24, fill=hero_bg, outline=hero_out, width=5)
+    bounds["hero_box"] = hero_box
+
+    primary_stat = f"{lw['record']}  ({lw['pnl_units']:+.2f}u)"
+    f_stat = fit_font(draw, primary_stat, inner_w, 76, 36, bold=True)
+    bounds["primary_stat"] = _draw_text_in_safe_bounds(draw, inner_l, 268, primary_stat, stat_col, f_stat, min_y=220, max_y=600)
+
+    sub_lbl = "VERIFIED LAST WEEK  •  AUDITED TUESDAY LEDGER"
+    f_sub = fit_font(draw, sub_lbl, inner_w, 28, 16, bold=True)
+    _draw_text_in_safe_bounds(draw, inner_l, 372, sub_lbl, "#FFD166", f_sub, min_y=220, max_y=600)
+
+    pill_box = (inner_l, 434, inner_r, 508)
+    draw.rounded_rectangle([(pill_box[0], pill_box[1]), (pill_box[2], pill_box[3])], radius=16, fill=pill_bg, outline=hero_out, width=3)
+    bounds["signal_pill"] = pill_box
+    roi_txt = f"WEEK {lw['week']} ROI: {lw['roi_pct']:+.1f}%  •  AVG BOOK ODDS"
+    f_roi = fit_font(draw, roi_txt, inner_w - 28, 25, 14, bold=True)
+    rb = draw.textbbox((0, 0), roi_txt, font=f_roi)
+    ry = pill_box[1] + max(6, ((pill_box[3] - pill_box[1]) - (rb[3] - rb[1])) // 2 - rb[1])
+    _draw_text_in_safe_bounds(draw, cx - (rb[2] - rb[0]) // 2, ry, roi_txt, "#FFFFFF", f_roi, min_y=pill_box[1], max_y=pill_box[3])
+
+    prov_txt = "Official nflverse Box Scores  •  Snap-Count Void Rules"
+    _draw_text_in_safe_bounds(draw, inner_l, 538, prov_txt, "#D8E2DC", fit_font(draw, prov_txt, inner_w, 22, 14, bold=False), min_y=220, max_y=600)
+
+    # Cumulative Season Card (x=72..888, y=636..956)
+    s_box = (SAFE_X_MIN, 636, SAFE_X_MAX, 956)
+    draw.rounded_rectangle([(s_box[0], s_box[1]), (s_box[2], s_box[3])], radius=22, fill="#1C2541", outline="#3A506B", width=3)
+    bounds["season_card"] = s_box
+    _draw_text_in_safe_bounds(draw, inner_l, 662, "CUMULATIVE SEASON UNITS", "#00D4AA", fit_font(draw, "CUMULATIVE SEASON UNITS", inner_w, 24, 15, bold=True))
+    tot_line = f"Total {summary['total_pnl']:+.2f}u  •  ROI {summary['roi_pct']:+.1f}%"
+    _draw_text_in_safe_bounds(draw, inner_l, 712, tot_line, "#FFFFFF", fit_font(draw, tot_line, inner_w, 38, 22, bold=True))
+    split_line = f"Singles {summary['singles_record']} ({summary['singles_pnl']:+.2f}u)  |  SGP {summary['sgp_record']} ({summary['sgp_pnl']:+.2f}u)"
+    _draw_text_in_safe_bounds(draw, inner_l, 784, split_line, "#D8E2DC", fit_font(draw, split_line, inner_w, 24, 14, bold=False))
+    brier_line = f"Brier Score: {summary['brier_score']:.4f}  •  Bounded alpha=0.08 Calibration"
+    _draw_text_in_safe_bounds(draw, inner_l, 856, brier_line, "#A9BCD0", fit_font(draw, brier_line, inner_w, 22, 14, bold=False))
+
+    # Calibration Pillars Card (x=72..888, y=984..1210)
+    c_box = (SAFE_X_MIN, 984, SAFE_X_MAX, 1210)
+    draw.rounded_rectangle([(c_box[0], c_box[1]), (c_box[2], c_box[3])], radius=22, fill="#16203A", outline="#3A506B", width=2)
+    bounds["calibration_card"] = c_box
+    _draw_text_in_safe_bounds(draw, inner_l, 1010, "TOP CALIBRATED PILLARS (BOUNDS 3%-35%)", "#FFD166", fit_font(draw, "TOP CALIBRATED PILLARS (BOUNDS 3%-35%)", inner_w, 22, 14, bold=True))
+    top3 = sorted(weights.items(), key=lambda x: -x[1])[:3]
+    p_line = "  |  ".join(f"{k}: {v*100:.1f}%" for k, v in top3)
+    _draw_text_in_safe_bounds(draw, inner_l, 1066, p_line, "#FFFFFF", fit_font(draw, p_line, inner_w, 26, 15, bold=True))
+    sub_p = "Immutable pre-kickoff GitHub ledger audited every Tuesday"
+    _draw_text_in_safe_bounds(draw, inner_l, 1130, sub_p, "#A9BCD0", fit_font(draw, sub_p, inner_w, 21, 14, bold=False))
+
+    # Funnel CTA Strip (x=72..888, y=1238..1364 <= 1380)
+    cta_box = (SAFE_X_MIN, 1238, SAFE_X_MAX, 1364)
+    draw.rounded_rectangle([(cta_box[0], cta_box[1]), (cta_box[2], cta_box[3])], radius=20, fill="#00D4AA", outline="#00F5C4", width=3)
+    bounds["cta_banner"] = cta_box
+    c1 = "TAP RELATED VIDEO BELOW FOR FREE MODELS"
+    c2 = "Or Channel Profile Link  •  @dominictheanalyst"
+    f1 = fit_font(draw, c1, inner_w, 25, 16, bold=True)
+    f2 = fit_font(draw, c2, inner_w, 22, 14, bold=True)
+    b1, b2 = draw.textbbox((0, 0), c1, font=f1), draw.textbbox((0, 0), c2, font=f2)
+    _draw_text_in_safe_bounds(draw, cx - (b1[2] - b1[0]) // 2, 1262, c1, "#0B132B", f1, min_y=cta_box[1], max_y=cta_box[3])
+    _draw_text_in_safe_bounds(draw, cx - (b2[2] - b2[0]) // 2, 1310, c2, "#0B132B", f2, min_y=cta_box[1], max_y=cta_box[3])
+
+    f_foot = fit_font(draw, FOOTER_DISCLAIMER, SAFE_WIDTH, 16, 12, bold=False)
+    bf = draw.textbbox((0, 0), FOOTER_DISCLAIMER, font=f_foot)
+    bounds["footer"] = _draw_text_in_safe_bounds(
+        draw, cx - (bf[2] - bf[0]) // 2, 1378, FOOTER_DISCLAIMER, "#7A8AA6", f_foot, min_y=SAFE_Y_MIN, max_y=SAFE_Y_MAX
+    )
+
+    img.save(out_png)
+    return bounds
+
+
 def render_audit_scenes(payload: dict, reports_dir: Path) -> list[Path]:
     summary = payload["summary"]
     weights = payload["weights"]
     lw = summary.get("latest_week") or {"week": 0, "record": "0-0-0", "pnl_units": 0.0, "roi_pct": 0.0}
     paths: list[Path] = []
-    inner_l = SAFE_X_MIN + 28
-    inner_r = SAFE_X_MAX - 28
-    inner_w = inner_r - inner_l
 
-    for idx in range(1, 5):
-        img = Image.new("RGB", (1080, 1920), "#0B132B")
+    p1 = reports_dir / "tuesday_audit_scene_1.png"
+    render_audit_hook_scene(payload, p1)
+    paths.append(p1)
+
+    inner_l = SAFE_X_MIN + 26
+    inner_r = SAFE_X_MAX - 26
+    inner_w = inner_r - inner_l
+    cx = (SAFE_X_MIN + SAFE_X_MAX) // 2
+
+    for idx in range(2, 5):
+        img = Image.new("RGB", (SHORTS_WIDTH, SHORTS_HEIGHT), SHORTS_BG_HEX)
         draw = ImageDraw.Draw(img)
-        draw.rectangle([(0, 0), (1080, 18)], fill="#1C2541")
-        draw.rectangle([(0, 0), (int(round(1080 * idx / 4.0)), 18)], fill="#00D4AA")
+        draw.rectangle([(0, 0), (SHORTS_WIDTH, 18)], fill="#1C2541")
+        draw.rectangle([(0, 0), (int(round(SHORTS_WIDTH * idx / 4.0)), 18)], fill="#00D4AA")
 
         eyebrow = "DOMINIC THE ANALYST  •  TUESDAY UNIT AUDIT"
-        draw.text((SAFE_X_MIN, 90), eyebrow, fill="#00D4AA", font=fit_font(draw, eyebrow, SAFE_WIDTH, 26, 16, bold=True))
+        _draw_text_in_safe_bounds(draw, SAFE_X_MIN, 212, eyebrow, "#00D4AA", fit_font(draw, eyebrow, SAFE_WIDTH, 22, 14, bold=True))
         title = "WEEKLY P&L & MODEL CALIBRATION"
-        draw.text((SAFE_X_MIN, 132), title, fill="#FFFFFF", font=fit_font(draw, title, SAFE_WIDTH, 46, 25, bold=True))
-        draw.line([(SAFE_X_MIN, 210), (SAFE_X_MAX, 210)], fill="#243456", width=2)
+        _draw_text_in_safe_bounds(draw, SAFE_X_MIN, 244, title, "#FFFFFF", fit_font(draw, title, SAFE_WIDTH, 38, 22, bold=True))
+        draw.line([(SAFE_X_MIN, 304), (SAFE_X_MAX, 304)], fill="#243456", width=2)
 
         cards = [
             (
@@ -522,31 +647,32 @@ def render_audit_scenes(payload: dict, reports_dir: Path) -> list[Path]:
                 "Bounded alpha=0.08 Bayesian update keeps weights in [3%, 35%].",
             ),
         ]
-        y = 246
+        y = 324
+        card_h = 286
+        card_stride = 304
         for c_i, (hdr, main_line, sub_line) in enumerate(cards):
             active = idx - 1 == c_i
             fill = "#223154" if active else "#1C2541"
             outline = "#00D4AA" if active else "#3A506B"
-            draw.rounded_rectangle([(SAFE_X_MIN, y), (SAFE_X_MAX, y + 310)], radius=22, fill=fill, outline=outline, width=4 if active else 2)
-            draw.text((inner_l, y + 28), hdr, fill="#00D4AA", font=fit_font(draw, hdr, inner_w, 26, 16, bold=True))
-            draw.text((inner_l, y + 96), main_line, fill="#FFFFFF", font=fit_font(draw, main_line, inner_w, 34, 18, bold=True))
-            draw.text((inner_l, y + 206), sub_line, fill="#A9BCD0", font=fit_font(draw, sub_line, inner_w, 24, 15, bold=False))
-            y += 342
+            draw.rounded_rectangle([(SAFE_X_MIN, y), (SAFE_X_MAX, y + card_h)], radius=20, fill=fill, outline=outline, width=4 if active else 2)
+            draw.text((inner_l, y + 24), hdr, fill="#00D4AA", font=fit_font(draw, hdr, inner_w, 24, 15, bold=True))
+            draw.text((inner_l, y + 86), main_line, fill="#FFFFFF", font=fit_font(draw, main_line, inner_w, 32, 17, bold=True))
+            draw.text((inner_l, y + 188), sub_line, fill="#A9BCD0", font=fit_font(draw, sub_line, inner_w, 22, 14, bold=False))
+            y += card_stride
 
         cta_fill = "#00F5C4" if idx == 4 else "#00D4AA"
-        draw.rounded_rectangle([(SAFE_X_MIN, 1300), (SAFE_X_MAX, 1456)], radius=22, fill=cta_fill, outline="#FFFFFF" if idx == 4 else "#00D4AA", width=4 if idx == 4 else 2)
-        c1 = "6-TAB EXCEL (.XLSX) + 3-BOOK SGP ENGINE"
-        c2 = "Link on @dominictheanalyst  •  apify.com/dominic_the_analyst"
-        f1 = fit_font(draw, c1, inner_w, 27, 17, bold=True)
-        f2 = fit_font(draw, c2, inner_w, 23, 15, bold=True)
-        cx = (SAFE_X_MIN + SAFE_X_MAX) // 2
+        draw.rounded_rectangle([(SAFE_X_MIN, 1244), (SAFE_X_MAX, 1370)], radius=20, fill=cta_fill, outline="#FFFFFF" if idx == 4 else "#00D4AA", width=4 if idx == 4 else 2)
+        c1 = "TAP RELATED VIDEO BELOW FOR FREE MODELS"
+        c2 = "Or Channel Profile Link  •  @dominictheanalyst"
+        f1 = fit_font(draw, c1, inner_w, 25, 16, bold=True)
+        f2 = fit_font(draw, c2, inner_w, 22, 14, bold=True)
         b1, b2 = draw.textbbox((0, 0), c1, font=f1), draw.textbbox((0, 0), c2, font=f2)
-        draw.text((cx - (b1[2] - b1[0]) // 2, 1330), c1, fill="#0B132B", font=f1)
-        draw.text((cx - (b2[2] - b2[0]) // 2, 1384), c2, fill="#0B132B", font=f2)
+        draw.text((cx - (b1[2] - b1[0]) // 2, 1268), c1, fill="#0B132B", font=f1)
+        draw.text((cx - (b2[2] - b2[0]) // 2, 1316), c2, fill="#0B132B", font=f2)
 
-        f_foot = fit_font(draw, FOOTER_DISCLAIMER, SAFE_WIDTH, 20, 13, bold=False)
+        f_foot = fit_font(draw, FOOTER_DISCLAIMER, SAFE_WIDTH, 16, 12, bold=False)
         bf = draw.textbbox((0, 0), FOOTER_DISCLAIMER, font=f_foot)
-        draw.text((cx - (bf[2] - bf[0]) // 2, 1474), FOOTER_DISCLAIMER, fill="#7A8AA6", font=f_foot)
+        _draw_text_in_safe_bounds(draw, cx - (bf[2] - bf[0]) // 2, 1378, FOOTER_DISCLAIMER, "#7A8AA6", f_foot)
 
         out_p = reports_dir / f"tuesday_audit_scene_{idx}.png"
         img.save(out_p)

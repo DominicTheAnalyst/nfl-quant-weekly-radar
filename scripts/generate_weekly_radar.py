@@ -102,15 +102,113 @@ OUTDOOR_STADIUMS = {
     "WAS": ("Northwest Stadium", 38.9076, -76.8645),
 }
 
+NFL_TEAM_CITIES = {
+    "ARI": "Arizona",
+    "ATL": "Atlanta",
+    "BAL": "Baltimore",
+    "BUF": "Buffalo",
+    "CAR": "Charlotte",
+    "CHI": "Chicago",
+    "CIN": "Cincinnati",
+    "CLE": "Cleveland",
+    "DAL": "Dallas",
+    "DEN": "Denver",
+    "DET": "Detroit",
+    "GB": "Green Bay",
+    "HOU": "Houston",
+    "IND": "Indianapolis",
+    "JAX": "Jacksonville",
+    "KC": "Kansas City",
+    "LA": "Los Angeles",
+    "LAR": "Los Angeles",
+    "LAC": "Los Angeles",
+    "LV": "Las Vegas",
+    "MIA": "Miami",
+    "MIN": "Minneapolis",
+    "NE": "Foxborough",
+    "NO": "New Orleans",
+    "NYG": "New York",
+    "NYJ": "New York",
+    "PHI": "Philadelphia",
+    "PIT": "Pittsburgh",
+    "SEA": "Seattle",
+    "SF": "San Francisco",
+    "TB": "Tampa",
+    "TEN": "Nashville",
+    "WAS": "Washington",
+    "WSH": "Washington",
+}
+
 VERIFIED_BASE_NUMBERS = {0.0, 6.0, 12.0, 15.0, 62.65, 62.7, 63.0, 1184.0}
 CHANNEL_CTA_BEAT = (
-    "Want live FanDuel, DraftKings, and sharp Pinnacle edges in a six-tab Excel model? "
-    "Tap the tool link on my Dominic The Analyst channel page."
+    "Run the free six-tab Excel and prop models yourself—"
+    "tap the Related Video below or my Dominic The Analyst channel profile link."
+)
+BANNED_HOOK_PREAMBLES = (
+    "here are",
+    "here is",
+    "welcome",
+    "today we",
+    "in this video",
+    "let's look",
+    "let's check",
+    "check out",
+    "hey guys",
+    "what's up",
+    "this week's",
+    "tuesday model",
+    "wind kills",
+    "cold weather alone",
+    "clean weather across",
+    "good morning",
+    "breaking down",
+)
+BANNED_CTA_PHRASES = (
+    "link in description",
+    "link in the description",
+    "link in comments",
+    "link in the comments",
+    "links in description",
+    "links in the description",
+    "links in comments",
+    "links in the comments",
 )
 
 
 def team_nickname(abbr: str) -> str:
     return NFL_TEAM_NAMES.get(abbr.strip().upper(), abbr.strip().upper())
+
+
+def team_city(abbr: str) -> str:
+    return NFL_TEAM_CITIES.get(abbr.strip().upper(), abbr.strip().upper())
+
+
+def verify_zero_preamble_hook(beat1: str) -> tuple[bool, str]:
+    """Enforce zero slow preamble and a verified numeric anomaly within the first 6 words (0.0s-1.5s)."""
+    text = str(beat1 or "").strip()
+    if not text:
+        return False, "empty beat 1 hook"
+    lower = text.lower()
+    for prefix in BANNED_HOOK_PREAMBLES:
+        if lower.startswith(prefix):
+            return False, f"banned slow preamble '{prefix}'"
+    first_six = " ".join(text.split()[:6])
+    if not re.search(r"\d", first_six):
+        return False, "beat 1 missing numeric anomaly in first 6 words"
+    return True, "ok"
+
+
+def verify_shorts_cta(beat_last: str) -> tuple[bool, str]:
+    """Ensure Shorts closing CTA directs viewers to Related Video / Channel Profile (never unclickable description/comment links)."""
+    lower = str(beat_last or "").strip().lower()
+    if not lower:
+        return False, "empty closing CTA"
+    for bad in BANNED_CTA_PHRASES:
+        if bad in lower:
+            return False, f"unclickable Shorts CTA phrase '{bad}'"
+    if "related video" not in lower and "channel profile" not in lower:
+        return False, "closing CTA missing Related Video / channel profile reference"
+    return True, "ok"
 
 
 def _safe_int(val: object) -> int | None:
@@ -249,27 +347,33 @@ def format_spoken_points(abs_pts: float) -> str:
 def _describe_beat_game(idx: int, g: dict) -> str:
     matchup = g["matchup_spoken"]
     venue = g["venue"]
-    wind_mph = g["wind_mph"]
-    temp_f = g["temp_f"]
-    adj = g["wind_adj_pts"]
+    wind_mph = float(g["wind_mph"])
+    temp_f = int(g["temp_f"])
+    adj = float(g["wind_adj_pts"])
     total_line = g.get("total_line")
     rest_diff = g.get("rest_diff", 0)
+    city = str(g.get("city") or team_city(str(g.get("home_team", ""))))
 
     total_phrase = f" on a {total_line:.1f} Vegas total" if total_line is not None else ""
     if idx == 0:
+        if wind_mph >= 15.0:
+            return (
+                f"{wind_mph:.0f} mph wind in {city} just triggered our 62.7% Under signal "
+                f"({adj:+.2f} pts) for {matchup}."
+            )
         if adj < 0:
             return (
-                f"Wind kills NFL overs, cold weather doesn't: {matchup} at {venue} faces "
-                f"{wind_mph:.0f} mile-per-hour wind, shaving {format_spoken_points(abs(adj))} off the total{total_phrase}."
+                f"{wind_mph:.0f} mph wind in {city} just cut {adj:+.2f} pts off {matchup} "
+                "above our 12 mph threshold."
             )
         if not g.get("is_indoor") and temp_f <= 38:
             return (
-                f"Cold weather alone doesn't move NFL totals: {matchup} at {venue} kicks off at "
-                f"{temp_f} degrees with only {wind_mph:.0f} mile-per-hour wind, a zero-point weather trap."
+                f"{temp_f}°F in {city} with just {wind_mph:.0f} mph wind means 0.0 pts "
+                f"of weather drag on {matchup}."
             )
         return (
-            f"Clean weather across this week's NFL slate: {matchup} at {venue} checks in at "
-            f"{temp_f} degrees with {wind_mph:.0f} mile-per-hour wind{total_phrase}."
+            f"{wind_mph:.0f} mph wind in {city} leaves 0.0 pts of weather drag "
+            f"on {matchup} at {venue}."
         )
 
     if adj < 0:
@@ -339,6 +443,14 @@ def verify_narration_segments(segments: object, top_games: list[dict]) -> tuple[
     if not all(isinstance(s, str) and s.strip() for s in segments):
         return False, "empty or non-string segment"
 
+    ok_hook, hook_reason = verify_zero_preamble_hook(segments[0])
+    if not ok_hook:
+        return False, hook_reason
+
+    ok_cta, cta_reason = verify_shorts_cta(segments[3])
+    if not ok_cta:
+        return False, cta_reason
+
     joined = " ".join(s.strip() for s in segments)
     word_count = len(joined.split())
     if word_count < 25 or word_count > 125:
@@ -371,6 +483,7 @@ def maybe_gemini_script(top_games: list[dict], fallback_segments: list[str]) -> 
     fact_games = [
         {
             "matchup_nicknames": g["matchup_spoken"],
+            "city": g.get("city") or team_city(str(g.get("home_team", ""))),
             "venue": g["venue"],
             "week": g["week"],
             "wind_mph": g["wind_mph"],
@@ -385,16 +498,16 @@ def maybe_gemini_script(top_games: list[dict], fallback_segments: list[str]) -> 
     ]
     prompt = (
         "You are a sharp NFL quantitative betting analyst writing a 4-beat YouTube Short voiceover "
-        "(55-70 words total, 4 crisp spoken sentences). Return strict JSON: "
+        "(55-75 words total, 4 crisp spoken sentences). Return strict JSON: "
         '{"narration_segments": [seg1, seg2, seg3, seg4]}.\n'
         "Rules:\n"
-        "- Beat 1: Scroll-stopping analytical hook + Game 1 (vary phrasing naturally).\n"
+        "- Beat 1 (0.0s-1.5s ZERO-PREAMBLE HOOK): Start IMMEDIATELY on the highest-contrast verified number for Game 1 "
+        "(number MUST appear in the first 5 words; NEVER start with 'Here are', 'Welcome', 'Wind kills', or slow intros). "
+        "When Game 1 wind_mph >= 15, open like: '<wind_mph> mph wind in <city> just triggered our 62.7% Under signal (<wind_adj_pts> pts) for <matchup_nicknames>.'\n"
         "- Beat 2: Game 2 (contrast high wind vs. cold-myth trap or Vegas total).\n"
         "- Beat 3: Game 3 (highlight wind, cold myth, divisional matchup, or rest-day mismatch if notable).\n"
-        "- Beat 4: Mention the 6-tab Excel model for FanDuel, DraftKings, and Pinnacle and direct viewers "
-        "to tap the tool link on the Dominic The Analyst channel page.\n"
+        f'- Beat 4 MUST be verbatim: "{CHANNEL_CTA_BEAT}" (NEVER say link in description or link in comments).\n'
         "- NEVER use raw 2-3 letter tickers (always use full team nicknames from matchup_nicknames).\n"
-        "- Say 'one full point' instead of '1.0 points', and avoid robotic 'negative X.XX point adjustment'.\n"
         "- CRITICAL: Use ONLY numbers present in the verified JSON facts below or these verified backtest "
         "constants: 1184 games, 62.7% (or 63%) Under rate at 15+ mph wind, 12 mph wind threshold, 6-tab Excel.\n"
         f"Verified top 3 games JSON: {json.dumps(fact_games)}"
@@ -649,6 +762,7 @@ def main() -> int:
                 "matchup_spoken": matchup_spoken,
                 "week": week,
                 "gameday": (g.get("gameday") or "Upcoming").strip(),
+                "city": team_city(home),
                 "venue": venue,
                 "is_indoor": is_indoor,
                 "wind_mph": wind_mph,
@@ -752,11 +866,13 @@ Generate your own 6-tab formula-driven Excel (.xlsx) model comparing FanDuel, Dr
 
     top_four = evaluated[:4]
     slate_week = next((g["week"] for g in evaluated if g.get("week") is not None), None)
-    all_windy = len(evaluated[:3]) == 3 and all(g["wind_mph"] > 12.0 for g in evaluated[:3])
-    if all_windy:
-        headline = f"WEEK {slate_week} NFL WEATHER & TOTALS RADAR" if slate_week else "NFL WEATHER & TOTALS RADAR"
+    top0 = evaluated[0]
+    if top0["wind_mph"] >= 15.0:
+        headline = f"{top0['wind_mph']:.0f} MPH WIND IN {top0['city'].upper()}"
+    elif not top0["is_indoor"] and top0["temp_f"] <= 38:
+        headline = f"{top0['temp_f']}°F COLD MYTH IN {top0['city'].upper()}"
     else:
-        headline = "WIND vs. COLD: NFL TOTALS CHECK"
+        headline = f"WEEK {slate_week} NFL WEATHER RADAR" if slate_week else "NFL WEATHER RADAR"
 
     if nws_missing and not args.offline_demo:
         short_payload = {
