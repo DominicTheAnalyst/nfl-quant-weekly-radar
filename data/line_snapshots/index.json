@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "generated_at_utc": "2026-12-12T22:47:38.321450+00:00",
-  "snapshot_count": 2,
+  "generated_at_utc": "2026-12-13T09:50:33.597338+00:00",
+  "snapshot_count": 3,
   "games": [
     {
       "game_id": "2026_14_MIN_NE",
@@ -35,6 +35,24 @@
       "latest_captured_at_utc": "2026-12-12T22:47:38.321450+00:00",
       "snapshot_count": 1,
       "quote_count": 524,
+      "checkpoints": [
+        "open"
+      ]
+    },
+    {
+      "game_id": "2026_14_BUF_GB",
+      "file": "2026_14_BUF_GB.json",
+      "season": 2026,
+      "week": 14,
+      "away_team": "BUF",
+      "home_team": "GB",
+      "kickoff_utc": "2026-12-14T01:20:00+00:00",
+      "spotlight_reason": "Sunday Night Football",
+      "slot_label": "SNF",
+      "latest_checkpoint": "open",
+      "latest_captured_at_utc": "2026-12-13T09:50:33.597338+00:00",
+      "snapshot_count": 1,
+      "quote_count": 489,
       "checkpoints": [
         "open"
       ]
