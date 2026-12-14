@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "generated_at_utc": "2026-12-13T09:50:33.597338+00:00",
-  "snapshot_count": 3,
+  "generated_at_utc": "2026-12-14T01:28:16.177524+00:00",
+  "snapshot_count": 4,
   "games": [
     {
       "game_id": "2026_14_MIN_NE",
@@ -53,6 +53,24 @@
       "latest_captured_at_utc": "2026-12-13T09:50:33.597338+00:00",
       "snapshot_count": 1,
       "quote_count": 489,
+      "checkpoints": [
+        "open"
+      ]
+    },
+    {
+      "game_id": "2026_14_PIT_JAX",
+      "file": "2026_14_PIT_JAX.json",
+      "season": 2026,
+      "week": 14,
+      "away_team": "PIT",
+      "home_team": "JAX",
+      "kickoff_utc": "2026-12-15T01:15:00+00:00",
+      "spotlight_reason": "Monday Night Football",
+      "slot_label": "MNF",
+      "latest_checkpoint": "open",
+      "latest_captured_at_utc": "2026-12-14T01:28:16.177524+00:00",
+      "snapshot_count": 1,
+      "quote_count": 429,
       "checkpoints": [
         "open"
       ]
