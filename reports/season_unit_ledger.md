@@ -1,6 +1,6 @@
 # Season Paper-Tracked Unit Ledger & Self-Calibration
 
-*Updated `2026-12-10 16:19 UTC` via automated Tuesday NFLverse audit (`alpha = 0.08`). Paper-tracked model units for educational analytics.*
+*Updated `2026-12-16 07:16 UTC` via automated Tuesday NFLverse audit (`alpha = 0.08`). Paper-tracked model units for educational analytics.*
 
 - **Graded Spotlight Games:** `0`
 - **Cumulative Singles:** `0-0-0` (`0` voids) -> **`+0.00u`**
