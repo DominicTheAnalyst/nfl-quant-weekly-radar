@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "generated_at_utc": "2026-12-14T01:28:16.177524+00:00",
-  "snapshot_count": 4,
+  "generated_at_utc": "2026-12-17T06:13:04.182337+00:00",
+  "snapshot_count": 5,
   "games": [
     {
       "game_id": "2026_14_MIN_NE",
@@ -71,6 +71,24 @@
       "latest_captured_at_utc": "2026-12-14T01:28:16.177524+00:00",
       "snapshot_count": 1,
       "quote_count": 429,
+      "checkpoints": [
+        "open"
+      ]
+    },
+    {
+      "game_id": "2026_15_SF_LAC",
+      "file": "2026_15_SF_LAC.json",
+      "season": 2026,
+      "week": 15,
+      "away_team": "SF",
+      "home_team": "LAC",
+      "kickoff_utc": "2026-12-18T01:15:00+00:00",
+      "spotlight_reason": "Thursday Night Football",
+      "slot_label": "TNF",
+      "latest_checkpoint": "open",
+      "latest_captured_at_utc": "2026-12-17T06:13:04.182337+00:00",
+      "snapshot_count": 1,
+      "quote_count": 444,
       "checkpoints": [
         "open"
       ]
