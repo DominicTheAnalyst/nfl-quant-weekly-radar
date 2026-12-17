@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "generated_at_utc": "2026-12-17T06:13:04.182337+00:00",
+  "generated_at_utc": "2026-12-17T18:43:13.142166+00:00",
   "snapshot_count": 5,
   "games": [
     {
@@ -85,12 +85,13 @@
       "kickoff_utc": "2026-12-18T01:15:00+00:00",
       "spotlight_reason": "Thursday Night Football",
       "slot_label": "TNF",
-      "latest_checkpoint": "open",
-      "latest_captured_at_utc": "2026-12-17T06:13:04.182337+00:00",
-      "snapshot_count": 1,
-      "quote_count": 444,
+      "latest_checkpoint": "mid",
+      "latest_captured_at_utc": "2026-12-17T18:43:13.142166+00:00",
+      "snapshot_count": 2,
+      "quote_count": 485,
       "checkpoints": [
-        "open"
+        "open",
+        "mid"
       ]
     }
   ]
