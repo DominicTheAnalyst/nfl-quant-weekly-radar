@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "generated_at_utc": "2026-12-19T18:56:23.293339+00:00",
-  "snapshot_count": 7,
+  "generated_at_utc": "2026-12-19T22:22:33.066877+00:00",
+  "snapshot_count": 8,
   "games": [
     {
       "game_id": "2026_14_MIN_NE",
@@ -130,6 +130,24 @@
       "checkpoints": [
         "open",
         "mid"
+      ]
+    },
+    {
+      "game_id": "2026_15_DAL_LA",
+      "file": "2026_15_DAL_LA.json",
+      "season": 2026,
+      "week": 15,
+      "away_team": "DAL",
+      "home_team": "LA",
+      "kickoff_utc": "2026-12-20T21:25:00+00:00",
+      "spotlight_reason": "Sunday Game of the Week",
+      "slot_label": "GOTW",
+      "latest_checkpoint": "open",
+      "latest_captured_at_utc": "2026-12-19T22:22:33.066877+00:00",
+      "snapshot_count": 1,
+      "quote_count": 454,
+      "checkpoints": [
+        "open"
       ]
     }
   ]
