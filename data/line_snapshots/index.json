@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "generated_at_utc": "2026-12-20T01:16:11.365360+00:00",
+  "generated_at_utc": "2026-12-20T17:51:35.996265+00:00",
   "snapshot_count": 9,
   "games": [
     {
@@ -142,12 +142,13 @@
       "kickoff_utc": "2026-12-20T21:25:00+00:00",
       "spotlight_reason": "Sunday Game of the Week",
       "slot_label": "GOTW",
-      "latest_checkpoint": "open",
-      "latest_captured_at_utc": "2026-12-19T22:22:33.066877+00:00",
-      "snapshot_count": 1,
-      "quote_count": 454,
+      "latest_checkpoint": "mid",
+      "latest_captured_at_utc": "2026-12-20T17:51:35.996265+00:00",
+      "snapshot_count": 2,
+      "quote_count": 473,
       "checkpoints": [
-        "open"
+        "open",
+        "mid"
       ]
     },
     {
@@ -160,12 +161,13 @@
       "kickoff_utc": "2026-12-21T01:20:00+00:00",
       "spotlight_reason": "Sunday Night Football",
       "slot_label": "SNF",
-      "latest_checkpoint": "open",
-      "latest_captured_at_utc": "2026-12-20T01:16:11.365360+00:00",
-      "snapshot_count": 1,
-      "quote_count": 419,
+      "latest_checkpoint": "mid",
+      "latest_captured_at_utc": "2026-12-20T17:51:35.996265+00:00",
+      "snapshot_count": 2,
+      "quote_count": 434,
       "checkpoints": [
-        "open"
+        "open",
+        "mid"
       ]
     }
   ]
