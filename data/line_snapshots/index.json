@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "generated_at_utc": "2026-12-20T17:51:35.996265+00:00",
-  "snapshot_count": 9,
+  "generated_at_utc": "2026-12-20T20:57:09.677525+00:00",
+  "snapshot_count": 10,
   "games": [
     {
       "game_id": "2026_14_MIN_NE",
@@ -149,6 +149,24 @@
       "checkpoints": [
         "open",
         "mid"
+      ]
+    },
+    {
+      "game_id": "2026_15_DEN_LV",
+      "file": "2026_15_DEN_LV.json",
+      "season": 2026,
+      "week": 15,
+      "away_team": "DEN",
+      "home_team": "LV",
+      "kickoff_utc": "2026-12-20T21:25:00+00:00",
+      "spotlight_reason": "Sunday Game of the Week",
+      "slot_label": "GOTW",
+      "latest_checkpoint": "lock",
+      "latest_captured_at_utc": "2026-12-20T20:57:09.677525+00:00",
+      "snapshot_count": 1,
+      "quote_count": 437,
+      "checkpoints": [
+        "lock"
       ]
     },
     {
