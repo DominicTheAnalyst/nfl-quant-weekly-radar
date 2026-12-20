@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "generated_at_utc": "2026-12-19T22:22:33.066877+00:00",
-  "snapshot_count": 8,
+  "generated_at_utc": "2026-12-20T01:16:11.365360+00:00",
+  "snapshot_count": 9,
   "games": [
     {
       "game_id": "2026_14_MIN_NE",
@@ -146,6 +146,24 @@
       "latest_captured_at_utc": "2026-12-19T22:22:33.066877+00:00",
       "snapshot_count": 1,
       "quote_count": 454,
+      "checkpoints": [
+        "open"
+      ]
+    },
+    {
+      "game_id": "2026_15_DET_MIN",
+      "file": "2026_15_DET_MIN.json",
+      "season": 2026,
+      "week": 15,
+      "away_team": "DET",
+      "home_team": "MIN",
+      "kickoff_utc": "2026-12-21T01:20:00+00:00",
+      "spotlight_reason": "Sunday Night Football",
+      "slot_label": "SNF",
+      "latest_checkpoint": "open",
+      "latest_captured_at_utc": "2026-12-20T01:16:11.365360+00:00",
+      "snapshot_count": 1,
+      "quote_count": 419,
       "checkpoints": [
         "open"
       ]
