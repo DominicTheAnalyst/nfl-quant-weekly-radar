@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "generated_at_utc": "2026-12-20T20:57:09.677525+00:00",
-  "snapshot_count": 10,
+  "generated_at_utc": "2026-12-21T00:32:17.079077+00:00",
+  "snapshot_count": 11,
   "games": [
     {
       "game_id": "2026_14_MIN_NE",
@@ -179,13 +179,32 @@
       "kickoff_utc": "2026-12-21T01:20:00+00:00",
       "spotlight_reason": "Sunday Night Football",
       "slot_label": "SNF",
-      "latest_checkpoint": "mid",
-      "latest_captured_at_utc": "2026-12-20T17:51:35.996265+00:00",
-      "snapshot_count": 2,
-      "quote_count": 434,
+      "latest_checkpoint": "lock",
+      "latest_captured_at_utc": "2026-12-21T00:32:17.079077+00:00",
+      "snapshot_count": 3,
+      "quote_count": 439,
       "checkpoints": [
         "open",
-        "mid"
+        "mid",
+        "lock"
+      ]
+    },
+    {
+      "game_id": "2026_15_NE_KC",
+      "file": "2026_15_NE_KC.json",
+      "season": 2026,
+      "week": 15,
+      "away_team": "NE",
+      "home_team": "KC",
+      "kickoff_utc": "2026-12-22T01:15:00+00:00",
+      "spotlight_reason": "Monday Night Football",
+      "slot_label": "MNF",
+      "latest_checkpoint": "open",
+      "latest_captured_at_utc": "2026-12-21T00:32:17.079077+00:00",
+      "snapshot_count": 1,
+      "quote_count": 473,
+      "checkpoints": [
+        "open"
       ]
     }
   ]
