@@ -11,8 +11,8 @@
   "spotlight_reason": "Sunday Night Football",
   "slot_label": "SNF",
   "quote_count": 439,
-  "skip_short_upload": false,
-  "skip_reason": "",
+  "skip_short_upload": true,
+  "skip_reason": "No Spotlight game entered lock window in this run.",
   "weather": {
     "venue": "MIN Dome / Controlled Roof",
     "is_indoor": true,
