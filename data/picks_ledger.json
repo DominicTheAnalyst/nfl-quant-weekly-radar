@@ -314,9 +314,61 @@
         "pricing_label": "DraftKings SGP",
         "sgp_rank_score": 67.84
       },
-      "graded": false,
-      "graded_at_utc": null,
-      "results": null
+      "graded": true,
+      "graded_at_utc": "2026-12-22T20:39:29.189506+00:00",
+      "results": {
+        "singles": [
+          {
+            "pick_id": "player_reception_yds|Ashton Jeanty|Over|28.5",
+            "pick_label": "Ashton Jeanty Over 28.5 Rec Yds",
+            "units": 0.5,
+            "avg_american_odds": -115,
+            "status": "WIN",
+            "actual": 86.0,
+            "pnl_units": 0.4348
+          },
+          {
+            "pick_id": "player_rush_yds|Bo Nix|Under|8.5",
+            "pick_label": "Bo Nix Under 8.5 Rush Yds",
+            "units": 0.5,
+            "avg_american_odds": -112,
+            "status": "WIN",
+            "actual": 0.0,
+            "pnl_units": 0.4464
+          },
+          {
+            "pick_id": "player_reception_yds_alternate|Michael Mayer|Over|24.5",
+            "pick_label": "Michael Mayer Over 24.5 Alt Rec Yds",
+            "units": 0.5,
+            "avg_american_odds": -107,
+            "status": "LOSS",
+            "actual": 18.0,
+            "pnl_units": -0.5
+          },
+          {
+            "pick_id": "player_receptions|Ashton Jeanty|Over|3.5",
+            "pick_label": "Ashton Jeanty Over 3.5 Receptions",
+            "units": 0.5,
+            "avg_american_odds": -125,
+            "status": "WIN",
+            "actual": 4.0,
+            "pnl_units": 0.4
+          },
+          {
+            "pick_id": "totals|DEN@LV|Over|44.5",
+            "pick_label": "Game Total Over 44.5",
+            "units": 0.5,
+            "avg_american_odds": -109,
+            "status": "WIN",
+            "actual": 61.0,
+            "pnl_units": 0.4587
+          }
+        ],
+        "parlay": {
+          "status": "WIN",
+          "pnl_units": 0.65
+        }
+      }
     },
     {
       "game_id": "2026_15_DET_MIN",
@@ -637,9 +689,61 @@
         "pricing_label": "FanDuel SGP",
         "sgp_rank_score": 61.46
       },
-      "graded": false,
-      "graded_at_utc": null,
-      "results": null
+      "graded": true,
+      "graded_at_utc": "2026-12-22T20:39:29.189584+00:00",
+      "results": {
+        "singles": [
+          {
+            "pick_id": "player_pass_yds_alternate|Jared Goff|Over|249.5",
+            "pick_label": "Jared Goff Over 249.5 Alt Pass Yds",
+            "units": 0.55,
+            "avg_american_odds": 103,
+            "status": "LOSS",
+            "actual": 167.0,
+            "pnl_units": -0.55
+          },
+          {
+            "pick_id": "player_reception_yds|Justin Jefferson|Under|88.5",
+            "pick_label": "Justin Jefferson Under 88.5 Rec Yds",
+            "units": 0.5,
+            "avg_american_odds": -114,
+            "status": "WIN",
+            "actual": 54.0,
+            "pnl_units": 0.4386
+          },
+          {
+            "pick_id": "player_reception_yds|Jameson Williams|Over|48.5",
+            "pick_label": "Jameson Williams Over 48.5 Rec Yds",
+            "units": 0.5,
+            "avg_american_odds": -113,
+            "status": "WIN",
+            "actual": 78.0,
+            "pnl_units": 0.4425
+          },
+          {
+            "pick_id": "totals|DET@MIN|Under|46.5",
+            "pick_label": "Game Total Under 46.5",
+            "units": 0.5,
+            "avg_american_odds": -108,
+            "status": "LOSS",
+            "actual": 51.0,
+            "pnl_units": -0.5
+          },
+          {
+            "pick_id": "player_reception_yds|Isaac TeSlaa|Under|12.5",
+            "pick_label": "Isaac TeSlaa Under 12.5 Rec Yds",
+            "units": 0.5,
+            "avg_american_odds": -114,
+            "status": "WIN",
+            "actual": 8.0,
+            "pnl_units": 0.4386
+          }
+        ],
+        "parlay": {
+          "status": "LOSS",
+          "pnl_units": -0.25
+        }
+      }
     }
   ]
 }
