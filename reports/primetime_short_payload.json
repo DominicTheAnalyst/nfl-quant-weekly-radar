@@ -12,7 +12,7 @@
   "slot_label": "SNF",
   "quote_count": 439,
   "skip_short_upload": true,
-  "skip_reason": "Non-lock checkpoint capture; Short renders only at lock.",
+  "skip_reason": "No Spotlight game entered lock window in this run.",
   "weather": {
     "venue": "MIN Dome / Controlled Roof",
     "is_indoor": true,
