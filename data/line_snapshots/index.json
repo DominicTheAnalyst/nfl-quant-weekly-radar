@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "generated_at_utc": "2026-12-24T20:20:47.396817+00:00",
-  "snapshot_count": 14,
+  "generated_at_utc": "2026-12-25T00:27:33.180718+00:00",
+  "snapshot_count": 15,
   "games": [
     {
       "game_id": "2026_14_MIN_NE",
@@ -217,13 +217,14 @@
       "kickoff_utc": "2026-12-25T01:15:00+00:00",
       "spotlight_reason": "Thursday Night Football",
       "slot_label": "TNF",
-      "latest_checkpoint": "mid",
-      "latest_captured_at_utc": "2026-12-24T20:20:47.396817+00:00",
-      "snapshot_count": 2,
-      "quote_count": 427,
+      "latest_checkpoint": "lock",
+      "latest_captured_at_utc": "2026-12-25T00:27:33.180718+00:00",
+      "snapshot_count": 3,
+      "quote_count": 455,
       "checkpoints": [
         "open",
-        "mid"
+        "mid",
+        "lock"
       ]
     },
     {
@@ -258,6 +259,24 @@
       "latest_captured_at_utc": "2026-12-24T20:20:47.396817+00:00",
       "snapshot_count": 1,
       "quote_count": 537,
+      "checkpoints": [
+        "open"
+      ]
+    },
+    {
+      "game_id": "2026_16_LA_SEA",
+      "file": "2026_16_LA_SEA.json",
+      "season": 2026,
+      "week": 16,
+      "away_team": "LA",
+      "home_team": "SEA",
+      "kickoff_utc": "2026-12-26T01:15:00+00:00",
+      "spotlight_reason": "Friday Standalone",
+      "slot_label": "Friday",
+      "latest_checkpoint": "open",
+      "latest_captured_at_utc": "2026-12-25T00:27:33.180718+00:00",
+      "snapshot_count": 1,
+      "quote_count": 476,
       "checkpoints": [
         "open"
       ]
