@@ -11,8 +11,8 @@
   "spotlight_reason": "Thursday Night Football",
   "slot_label": "TNF",
   "quote_count": 455,
-  "skip_short_upload": false,
-  "skip_reason": "",
+  "skip_short_upload": true,
+  "skip_reason": "No Spotlight game entered lock window in this run.",
   "weather": {
     "venue": "Lincoln Financial Field",
     "is_indoor": false,
