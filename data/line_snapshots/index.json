@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "generated_at_utc": "2026-12-25T14:56:17.190145+00:00",
-  "snapshot_count": 15,
+  "generated_at_utc": "2026-12-25T20:43:00.198083+00:00",
+  "snapshot_count": 16,
   "games": [
     {
       "game_id": "2026_14_MIN_NE",
@@ -255,13 +255,14 @@
       "kickoff_utc": "2026-12-25T21:30:00+00:00",
       "spotlight_reason": "Friday Standalone",
       "slot_label": "Friday",
-      "latest_checkpoint": "mid",
-      "latest_captured_at_utc": "2026-12-25T14:56:17.190145+00:00",
-      "snapshot_count": 2,
-      "quote_count": 546,
+      "latest_checkpoint": "lock",
+      "latest_captured_at_utc": "2026-12-25T20:43:00.198083+00:00",
+      "snapshot_count": 3,
+      "quote_count": 544,
       "checkpoints": [
         "open",
-        "mid"
+        "mid",
+        "lock"
       ]
     },
     {
@@ -274,10 +275,29 @@
       "kickoff_utc": "2026-12-26T01:15:00+00:00",
       "spotlight_reason": "Friday Standalone",
       "slot_label": "Friday",
+      "latest_checkpoint": "mid",
+      "latest_captured_at_utc": "2026-12-25T20:43:00.198083+00:00",
+      "snapshot_count": 2,
+      "quote_count": 496,
+      "checkpoints": [
+        "open",
+        "mid"
+      ]
+    },
+    {
+      "game_id": "2026_16_CIN_IND",
+      "file": "2026_16_CIN_IND.json",
+      "season": 2026,
+      "week": 16,
+      "away_team": "CIN",
+      "home_team": "IND",
+      "kickoff_utc": "2026-12-26T21:30:00+00:00",
+      "spotlight_reason": "Saturday Standalone",
+      "slot_label": "Saturday",
       "latest_checkpoint": "open",
-      "latest_captured_at_utc": "2026-12-25T00:27:33.180718+00:00",
+      "latest_captured_at_utc": "2026-12-25T20:43:00.198083+00:00",
       "snapshot_count": 1,
-      "quote_count": 476,
+      "quote_count": 519,
       "checkpoints": [
         "open"
       ]
