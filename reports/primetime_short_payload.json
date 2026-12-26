@@ -11,8 +11,8 @@
   "spotlight_reason": "Friday Standalone",
   "slot_label": "Friday",
   "quote_count": 484,
-  "skip_short_upload": false,
-  "skip_reason": "",
+  "skip_short_upload": true,
+  "skip_reason": "No Spotlight game entered lock window in this run.",
   "weather": {
     "venue": "Lumen Field",
     "is_indoor": false,
