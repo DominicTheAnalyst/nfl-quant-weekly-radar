@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "generated_at_utc": "2026-12-27T02:02:07.124385+00:00",
+  "generated_at_utc": "2026-12-27T16:23:56.620088+00:00",
   "snapshot_count": 19,
   "games": [
     {
@@ -333,12 +333,13 @@
       "kickoff_utc": "2026-12-27T21:25:00+00:00",
       "spotlight_reason": "Sunday Game of the Week",
       "slot_label": "GOTW",
-      "latest_checkpoint": "open",
-      "latest_captured_at_utc": "2026-12-26T22:30:32.068001+00:00",
-      "snapshot_count": 1,
-      "quote_count": 513,
+      "latest_checkpoint": "mid",
+      "latest_captured_at_utc": "2026-12-27T16:23:56.620088+00:00",
+      "snapshot_count": 2,
+      "quote_count": 538,
       "checkpoints": [
-        "open"
+        "open",
+        "mid"
       ]
     },
     {
