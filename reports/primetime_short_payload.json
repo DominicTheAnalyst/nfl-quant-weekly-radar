@@ -11,8 +11,8 @@
   "spotlight_reason": "Sunday Game of the Week",
   "slot_label": "GOTW",
   "quote_count": 534,
-  "skip_short_upload": false,
-  "skip_reason": "",
+  "skip_short_upload": true,
+  "skip_reason": "Non-lock checkpoint capture; Short renders only at lock.",
   "weather": {
     "venue": "GEHA Field at Arrowhead",
     "is_indoor": false,

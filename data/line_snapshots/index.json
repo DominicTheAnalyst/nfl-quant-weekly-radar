@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "generated_at_utc": "2026-12-27T21:08:32.604520+00:00",
-  "snapshot_count": 19,
+  "generated_at_utc": "2026-12-28T01:24:04.050001+00:00",
+  "snapshot_count": 20,
   "games": [
     {
       "game_id": "2026_14_MIN_NE",
@@ -360,6 +360,24 @@
       "checkpoints": [
         "open",
         "mid"
+      ]
+    },
+    {
+      "game_id": "2026_16_NYG_DET",
+      "file": "2026_16_NYG_DET.json",
+      "season": 2026,
+      "week": 16,
+      "away_team": "NYG",
+      "home_team": "DET",
+      "kickoff_utc": "2026-12-29T01:15:00+00:00",
+      "spotlight_reason": "Monday Night Football",
+      "slot_label": "MNF",
+      "latest_checkpoint": "open",
+      "latest_captured_at_utc": "2026-12-28T01:24:04.050001+00:00",
+      "snapshot_count": 1,
+      "quote_count": 343,
+      "checkpoints": [
+        "open"
       ]
     }
   ]
