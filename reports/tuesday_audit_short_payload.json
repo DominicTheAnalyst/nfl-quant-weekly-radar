@@ -1,18 +1,18 @@
 {
-  "generated_at": "2026-12-22 20:39 UTC",
+  "generated_at": "2026-12-29 21:40 UTC",
   "skip_short_upload": false,
   "skip_reason": "",
   "summary": {
-    "graded_games": 2,
-    "singles_record": "7-3-0",
+    "graded_games": 6,
+    "singles_record": "17-13-0",
     "singles_voids": 0,
-    "singles_pnl": 1.51,
-    "sgp_record": "1-1-0",
-    "sgp_pnl": 0.4,
-    "total_pnl": 1.91,
-    "total_risked": 5.55,
-    "roi_pct": 34.4,
-    "brier_score": 0.2237,
+    "singles_pnl": 1.06,
+    "sgp_record": "1-5-0",
+    "sgp_pnl": -0.6,
+    "total_pnl": 0.46,
+    "total_risked": 16.65,
+    "roi_pct": 2.8,
+    "brier_score": 0.2435,
     "weekly_rows": [
       {
         "season": 2026,
@@ -22,32 +22,41 @@
         "pnl_units": 1.91,
         "risked_units": 5.55,
         "roi_pct": 34.4
+      },
+      {
+        "season": 2026,
+        "week": 16,
+        "record": "10-10-0",
+        "voids": 0,
+        "pnl_units": -1.45,
+        "risked_units": 11.1,
+        "roi_pct": -13.1
       }
     ],
     "latest_week": {
       "season": 2026,
-      "week": 15,
-      "record": "7-3-0",
+      "week": 16,
+      "record": "10-10-0",
       "voids": 0,
-      "pnl_units": 1.91,
-      "risked_units": 5.55,
-      "roi_pct": 34.4
+      "pnl_units": -1.45,
+      "risked_units": 11.1,
+      "roi_pct": -13.1
     }
   },
   "weights": {
-    "l5_hit": 0.2143,
-    "l10_hit": 0.178,
-    "sim_def_hit": 0.1791,
-    "usage_ftn": 0.1575,
-    "def_matchup_pfr": 0.1211,
-    "line_movement_clv": 0.0842,
-    "weather_adj": 0.0658
+    "l5_hit": 0.2085,
+    "l10_hit": 0.1749,
+    "sim_def_hit": 0.1721,
+    "usage_ftn": 0.1571,
+    "def_matchup_pfr": 0.1243,
+    "line_movement_clv": 0.09,
+    "weather_adj": 0.0731
   },
   "narration_segments": [
-    "7-3-0 (+1.91u) verified last week \u2014 here's the audited Tuesday ledger.",
-    "Across 2 graded primetime games, singles stand at 7-3-0 for +1.51 units while Copula SGPs sit at +0.40 units.",
-    "Cumulative season P and L sits at +1.91 units with a 0.224 Brier score, with l5_hit leading calibration at 21.4 percent weight.",
+    "10-10-0 (-1.45u) verified last week \u2014 here's the audited Tuesday ledger.",
+    "Across 6 graded primetime games, singles stand at 17-13-0 for +1.06 units while Copula SGPs sit at -0.60 units.",
+    "Cumulative season P and L sits at +0.46 units with a 0.243 Brier score, with l5_hit leading calibration at 20.8 percent weight.",
     "Run the free six-tab Excel and prop models yourself\u2014tap the Related Video below or my Dominic The Analyst channel profile link."
   ],
-  "narration": "7-3-0 (+1.91u) verified last week \u2014 here's the audited Tuesday ledger. Across 2 graded primetime games, singles stand at 7-3-0 for +1.51 units while Copula SGPs sit at +0.40 units. Cumulative season P and L sits at +1.91 units with a 0.224 Brier score, with l5_hit leading calibration at 21.4 percent weight. Run the free six-tab Excel and prop models yourself\u2014tap the Related Video below or my Dominic The Analyst channel profile link."
+  "narration": "10-10-0 (-1.45u) verified last week \u2014 here's the audited Tuesday ledger. Across 6 graded primetime games, singles stand at 17-13-0 for +1.06 units while Copula SGPs sit at -0.60 units. Cumulative season P and L sits at +0.46 units with a 0.243 Brier score, with l5_hit leading calibration at 20.8 percent weight. Run the free six-tab Excel and prop models yourself\u2014tap the Related Video below or my Dominic The Analyst channel profile link."
 }

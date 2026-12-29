@@ -1062,9 +1062,61 @@
         "pricing_label": "FanDuel SGP",
         "sgp_rank_score": 39.4
       },
-      "graded": false,
-      "graded_at_utc": null,
-      "results": null
+      "graded": true,
+      "graded_at_utc": "2026-12-29T21:40:54.396924+00:00",
+      "results": {
+        "singles": [
+          {
+            "pick_id": "player_reception_yds_alternate|Nico Collins|Over|49.5",
+            "pick_label": "Nico Collins Over 49.5 Alt Rec Yds",
+            "units": 0.5,
+            "avg_american_odds": -127,
+            "status": "LOSS",
+            "actual": 8.0,
+            "pnl_units": -0.5
+          },
+          {
+            "pick_id": "player_pass_yds|C.J. Stroud|Over|214.5",
+            "pick_label": "C.J. Stroud Over 214.5 Pass Yds",
+            "units": 0.5,
+            "avg_american_odds": -113,
+            "status": "LOSS",
+            "actual": 114.0,
+            "pnl_units": -0.5
+          },
+          {
+            "pick_id": "player_reception_yds|Dallas Goedert|Over|27.5",
+            "pick_label": "Dallas Goedert Over 27.5 Rec Yds",
+            "units": 0.5,
+            "avg_american_odds": -110,
+            "status": "WIN",
+            "actual": 39.0,
+            "pnl_units": 0.4545
+          },
+          {
+            "pick_id": "player_reception_yds|Dalton Schultz|Over|23.5",
+            "pick_label": "Dalton Schultz Over 23.5 Rec Yds",
+            "units": 0.5,
+            "avg_american_odds": -114,
+            "status": "LOSS",
+            "actual": 0.0,
+            "pnl_units": -0.5
+          },
+          {
+            "pick_id": "spreads|PHI|Home|6.5",
+            "pick_label": "PHI +6.5 Spread",
+            "units": 0.5,
+            "avg_american_odds": -109,
+            "status": "WIN",
+            "actual": -4.0,
+            "pnl_units": 0.4587
+          }
+        ],
+        "parlay": {
+          "status": "LOSS",
+          "pnl_units": -0.25
+        }
+      }
     },
     {
       "game_id": "2026_16_BUF_DEN",
@@ -1383,9 +1435,61 @@
         "pricing_label": "DraftKings SGP",
         "sgp_rank_score": 65.95
       },
-      "graded": false,
-      "graded_at_utc": null,
-      "results": null
+      "graded": true,
+      "graded_at_utc": "2026-12-29T21:40:54.397000+00:00",
+      "results": {
+        "singles": [
+          {
+            "pick_id": "player_rush_yds|Bo Nix|Under|8.5",
+            "pick_label": "Bo Nix Under 8.5 Rush Yds",
+            "units": 0.5,
+            "avg_american_odds": -111,
+            "status": "WIN",
+            "actual": 0.0,
+            "pnl_units": 0.4505
+          },
+          {
+            "pick_id": "player_reception_yds|Dalton Kincaid|Under|41.5",
+            "pick_label": "Dalton Kincaid Under 41.5 Rec Yds",
+            "units": 0.5,
+            "avg_american_odds": -111,
+            "status": "LOSS",
+            "actual": 51.0,
+            "pnl_units": -0.5
+          },
+          {
+            "pick_id": "player_reception_yds|James Cook|Under|8.5",
+            "pick_label": "James Cook Under 8.5 Rec Yds",
+            "units": 0.5,
+            "avg_american_odds": -117,
+            "status": "LOSS",
+            "actual": 40.0,
+            "pnl_units": -0.5
+          },
+          {
+            "pick_id": "player_receptions|Pat Bryant|Under|4.5",
+            "pick_label": "Pat Bryant Under 4.5 Receptions",
+            "units": 0.5,
+            "avg_american_odds": 100,
+            "status": "LOSS",
+            "actual": 10.0,
+            "pnl_units": -0.5
+          },
+          {
+            "pick_id": "player_reception_yds|Khalil Shakir|Over|53.5",
+            "pick_label": "Khalil Shakir Over 53.5 Rec Yds",
+            "units": 0.5,
+            "avg_american_odds": -114,
+            "status": "WIN",
+            "actual": 103.0,
+            "pnl_units": 0.4386
+          }
+        ],
+        "parlay": {
+          "status": "LOSS",
+          "pnl_units": -0.25
+        }
+      }
     },
     {
       "game_id": "2026_16_LA_SEA",
@@ -1703,9 +1807,61 @@
         "pricing_label": "DraftKings SGP",
         "sgp_rank_score": 72.22
       },
-      "graded": false,
-      "graded_at_utc": null,
-      "results": null
+      "graded": true,
+      "graded_at_utc": "2026-12-29T21:40:54.397051+00:00",
+      "results": {
+        "singles": [
+          {
+            "pick_id": "player_rush_yds|Matthew Stafford|Under|0.5",
+            "pick_label": "Matthew Stafford Under 0.5 Rush Yds",
+            "units": 0.6,
+            "avg_american_odds": -121,
+            "status": "WIN",
+            "actual": 0.0,
+            "pnl_units": 0.4959
+          },
+          {
+            "pick_id": "player_rush_yds|Kyren Williams|Over|20.5",
+            "pick_label": "Kyren Williams Over 20.5 Rush Yds",
+            "units": 0.5,
+            "avg_american_odds": -112,
+            "status": "LOSS",
+            "actual": 14.0,
+            "pnl_units": -0.5
+          },
+          {
+            "pick_id": "player_reception_yds_alternate|Jaxon Smith-Njigba|Over|99.5",
+            "pick_label": "Jaxon Smith-Njigba Over 99.5 Alt Rec Yds",
+            "units": 0.5,
+            "avg_american_odds": -113,
+            "status": "WIN",
+            "actual": 121.0,
+            "pnl_units": 0.4425
+          },
+          {
+            "pick_id": "player_rush_yds|Blake Corum|Over|74.5",
+            "pick_label": "Blake Corum Over 74.5 Rush Yds",
+            "units": 0.5,
+            "avg_american_odds": -109,
+            "status": "LOSS",
+            "actual": 56.0,
+            "pnl_units": -0.5
+          },
+          {
+            "pick_id": "player_pass_yds|Sam Darnold|Under|225.5",
+            "pick_label": "Sam Darnold Under 225.5 Pass Yds",
+            "units": 0.5,
+            "avg_american_odds": -113,
+            "status": "WIN",
+            "actual": 173.0,
+            "pnl_units": 0.4425
+          }
+        ],
+        "parlay": {
+          "status": "LOSS",
+          "pnl_units": -0.25
+        }
+      }
     },
     {
       "game_id": "2026_16_SF_KC",
@@ -2021,9 +2177,61 @@
         "pricing_label": "DraftKings SGP",
         "sgp_rank_score": 68.93
       },
-      "graded": false,
-      "graded_at_utc": null,
-      "results": null
+      "graded": true,
+      "graded_at_utc": "2026-12-29T21:40:54.397096+00:00",
+      "results": {
+        "singles": [
+          {
+            "pick_id": "player_receptions|George Kittle|Under|5.5",
+            "pick_label": "George Kittle Under 5.5 Receptions",
+            "units": 0.5,
+            "avg_american_odds": -109,
+            "status": "WIN",
+            "actual": 2.0,
+            "pnl_units": 0.4587
+          },
+          {
+            "pick_id": "player_reception_yds|George Kittle|Under|68.5",
+            "pick_label": "George Kittle Under 68.5 Rec Yds",
+            "units": 0.5,
+            "avg_american_odds": -112,
+            "status": "WIN",
+            "actual": 27.0,
+            "pnl_units": 0.4464
+          },
+          {
+            "pick_id": "spreads|SF|Away|-1.5",
+            "pick_label": "SF -1.5 Spread",
+            "units": 0.5,
+            "avg_american_odds": -111,
+            "status": "LOSS",
+            "actual": -11.0,
+            "pnl_units": -0.5
+          },
+          {
+            "pick_id": "player_reception_yds|Jordan Watkins|Under|30.5",
+            "pick_label": "Jordan Watkins Under 30.5 Rec Yds",
+            "units": 0.5,
+            "avg_american_odds": -108,
+            "status": "WIN",
+            "actual": 0.0,
+            "pnl_units": 0.463
+          },
+          {
+            "pick_id": "player_reception_yds_alternate|Noah Gray|Over|14.5",
+            "pick_label": "Noah Gray Over 14.5 Alt Rec Yds",
+            "units": 0.5,
+            "avg_american_odds": -125,
+            "status": "LOSS",
+            "actual": 6.0,
+            "pnl_units": -0.5
+          }
+        ],
+        "parlay": {
+          "status": "LOSS",
+          "pnl_units": -0.25
+        }
+      }
     }
   ]
 }

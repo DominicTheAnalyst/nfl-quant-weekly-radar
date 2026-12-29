@@ -74,7 +74,7 @@ Fitted out-of-sample across 1,184 historical `nflverse` games (2021-2025 Weeks 4
 
 | Graded Games | Singles Record | Singles Units | Copula SGP | Total Net Units | ROI | Brier |
 | ---: | :--- | ---: | ---: | ---: | ---: | ---: |
-| 2 | 7-3-0 | `+1.51u` | `+0.40u` | **`+1.91u`** | `+34.4%` | `0.2237` |
+| 6 | 17-13-0 | `+1.06u` | `-0.60u` | **`+0.46u`** | `+2.8%` | `0.2435` |
 
 Full weekly breakdown & calibration weights: [reports/season_unit_ledger.md](reports/season_unit_ledger.md)
 <!-- SEASON_LEDGER_END -->

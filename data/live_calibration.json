@@ -6,13 +6,13 @@
     "max_weight": 0.35
   },
   "weights": {
-    "l5_hit": 0.2143,
-    "l10_hit": 0.178,
-    "sim_def_hit": 0.1791,
-    "usage_ftn": 0.1575,
-    "def_matchup_pfr": 0.1211,
-    "line_movement_clv": 0.0842,
-    "weather_adj": 0.0658
+    "l5_hit": 0.2085,
+    "l10_hit": 0.1749,
+    "sim_def_hit": 0.1721,
+    "usage_ftn": 0.1571,
+    "def_matchup_pfr": 0.1243,
+    "line_movement_clv": 0.09,
+    "weather_adj": 0.0731
   },
   "sgp_haircut": {
     "min": 0.15,
@@ -37,6 +37,20 @@
         "def_matchup_pfr": 0.1211,
         "line_movement_clv": 0.0842,
         "weather_adj": 0.0658
+      }
+    },
+    {
+      "updated_at_utc": "2026-12-29T21:40:54.397202+00:00",
+      "sample_count": 20,
+      "brier_score": 0.2533,
+      "weights": {
+        "l5_hit": 0.2085,
+        "l10_hit": 0.1749,
+        "sim_def_hit": 0.1721,
+        "usage_ftn": 0.1571,
+        "def_matchup_pfr": 0.1243,
+        "line_movement_clv": 0.09,
+        "weather_adj": 0.0731
       }
     }
   ]
