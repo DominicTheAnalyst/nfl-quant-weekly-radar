@@ -1,6 +1,6 @@
 # NFL Weekly Stadium Weather, 3-Book EV & SGP Copula Radar
 
-*Auto-updated via GitHub Actions (`2026-12-24 00:07 UTC`) using open-source `nflverse` data and live keyless NOAA `api.weather.gov` stadium forecasts.*
+*Auto-updated via GitHub Actions (`2026-12-31 00:57 UTC`) using open-source `nflverse` data and live keyless NOAA `api.weather.gov` stadium forecasts.*
 
 **Run Both Production NFL Quant & MCP Actors on Apify Store:**
 - **Actor #1 (6-Tab Excel & Full-Slate Weather Engine):** [NFL Prop EV, 3-Book Odds & SGP Calculator Excel](https://apify.com/dominic_the_analyst/nfl-odds-prop-sgp-calculator?utm_source=github&utm_medium=weekly_radar&utm_campaign=nfl_quant)
@@ -18,7 +18,7 @@
 
 ## Executive Weather & Calibration Briefing
 
-Top outdoor weather signal: **BUF @ DEN** at Empower Field at Mile High (15 mph wind, 26F, -0.96 pt calibrated v2.1 total adjustment). Run the full 6-tab Excel SGP & 3-book line shopper on Apify Store.
+Top outdoor weather signal: **HOU @ GB** at Lambeau Field (1 mph wind, 28F, +0.00 pt calibrated v2.1 total adjustment). Run the full 6-tab Excel SGP & 3-book line shopper on Apify Store.
 
 ## Live NFL Stadium Wind & v2.1 Total Adjustments
 
@@ -26,22 +26,22 @@ Fitted out-of-sample across 1,184 historical `nflverse` games (2021-2025 Weeks 4
 
 | Matchup | Venue | NOAA Wind & Temp | v2.1 Total Delta | Quantitative Signal |
 | :--- | :--- | :--- | ---: | :--- |
-| **BUF @ DEN** | Empower Field at Mile High | 15 mph, 26F (Partly Sunny) | `-0.96 pts` | UNDER LEAN • 62.7% Hist. Under (15+ mph) |
-| **GB @ CHI** | Soldier Field | 15 mph, 55F (Rain Showers) | `-0.96 pts` | UNDER LEAN • 62.7% Hist. Under (15+ mph) |
-| **CAR @ PIT** | Acrisure Stadium | 15 mph, 58F (Chance Light Rain) | `-0.96 pts` | UNDER LEAN • 62.7% Hist. Under (15+ mph) |
-| **HOU @ PHI** | Lincoln Financial Field | 15 mph, 61F (Cloudy) | `-0.96 pts` | UNDER LEAN • 62.7% Hist. Under (15+ mph) |
-| **CLE @ BAL** | M&T Bank Stadium | 14 mph, 58F (Light Rain Likely) | `-0.64 pts` | SLIGHT UNDER DRAG • -0.32 pts/mph > 12 |
-| **NE @ NYJ** | MetLife Stadium | 13 mph, 61F (Cloudy) | `-0.32 pts` | SLIGHT UNDER DRAG • -0.32 pts/mph > 12 |
-| **SF @ KC** | GEHA Field at Arrowhead | 10 mph, 25F (Mostly Cloudy) | `+0.00 pts` | COLD MYTH TRAP • Calm Wind = 0.0 pt Penalty |
-| **LA @ SEA** | Lumen Field | 8 mph, 43F (Light Rain) | `+0.00 pts` | CLEAN AIR • No Weather Penalty (0.0 pt) |
-| **CIN @ IND** | IND Dome / Controlled Roof | Dome (70F) | `+0.00 pts` | DOME TRACK • Clean Passing Environment |
-| **WAS @ MIN** | MIN Dome / Controlled Roof | Dome (70F) | `+0.00 pts` | INDOOR DOME • Zero Weather Drag (0.0 pt) |
-| **TB @ ATL** | ATL Dome / Controlled Roof | Dome (70F) | `+0.00 pts` | INDOOR DOME • Zero Weather Drag (0.0 pt) |
-| **ARI @ NO** | NO Dome / Controlled Roof | Dome (70F) | `+0.00 pts` | INDOOR DOME • Zero Weather Drag (0.0 pt) |
-| **TEN @ LV** | LV Dome / Controlled Roof | Dome (70F) | `+0.00 pts` | DOME TRACK • Clean Passing Environment |
-| **JAX @ DAL** | DAL Dome / Controlled Roof | Dome (70F) | `+0.00 pts` | DOME TRACK • Clean Passing Environment |
-| **NYG @ DET** | DET Dome / Controlled Roof | Dome (70F) | `+0.00 pts` | DOME TRACK • Clean Passing Environment |
-| **LAC @ MIA** | Hard Rock Stadium | 8 mph, 80F (Mostly Clear) | `+0.00 pts` | CLEAN AIR • No Weather Penalty (0.0 pt) |
+| **HOU @ GB** | Lambeau Field | 1 mph, 28F (Mostly Cloudy) | `+0.00 pts` | COLD MYTH TRAP • Calm Wind = 0.0 pt Penalty |
+| **DEN @ NE** | Gillette Stadium | 7 mph, 30F (Mostly Clear) | `+0.00 pts` | COLD MYTH TRAP • Calm Wind = 0.0 pt Penalty |
+| **BAL @ CIN** | Paycor Stadium | 0 mph, 32F (Clear) | `+0.00 pts` | COLD MYTH TRAP • Calm Wind = 0.0 pt Penalty |
+| **IND @ CLE** | Huntington Bank Field | 5 mph, 36F (Cloudy) | `+0.00 pts` | COLD MYTH TRAP • Calm Wind = 0.0 pt Penalty |
+| **MIN @ NYJ** | MetLife Stadium | 10 mph, 37F (Clear) | `+0.00 pts` | COLD MYTH TRAP • Calm Wind = 0.0 pt Penalty |
+| **DET @ CHI** | Soldier Field | 5 mph, 38F (Mostly Clear) | `+0.00 pts` | COLD MYTH TRAP • Calm Wind = 0.0 pt Penalty |
+| **PIT @ TEN** | Nissan Stadium | 0 mph, 40F (Mostly Cloudy) | `+0.00 pts` | CLEAN AIR • No Weather Penalty (0.0 pt) |
+| **SEA @ CAR** | Bank of America Stadium | 1 mph, 43F (Partly Cloudy) | `+0.00 pts` | CLEAN AIR • No Weather Penalty (0.0 pt) |
+| **WAS @ JAX** | EverBank Stadium | 3 mph, 45F (Mostly Clear) | `+0.00 pts` | CLEAN AIR • No Weather Penalty (0.0 pt) |
+| **LA @ TB** | Raymond James Stadium | 6 mph, 53F (Clear) | `+0.00 pts` | CLEAN AIR • No Weather Penalty (0.0 pt) |
+| **PHI @ SF** | Levi's Stadium | 9 mph, 56F (Chance Light Rain) | `+0.00 pts` | CLEAN AIR • No Weather Penalty (0.0 pt) |
+| **BUF @ MIA** | Hard Rock Stadium | 9 mph, 60F (Mostly Cloudy) | `+0.00 pts` | CLEAN AIR • No Weather Penalty (0.0 pt) |
+| **KC @ LAC** | LAC Dome / Controlled Roof | Dome (70F) | `+0.00 pts` | INDOOR DOME • Zero Weather Drag (0.0 pt) |
+| **NO @ ATL** | ATL Dome / Controlled Roof | Dome (70F) | `+0.00 pts` | INDOOR DOME • Zero Weather Drag (0.0 pt) |
+| **NYG @ DAL** | DAL Dome / Controlled Roof | Dome (70F) | `+0.00 pts` | DOME TRACK • Clean Passing Environment |
+| **LV @ ARI** | ARI Dome / Controlled Roof | Dome (70F) | `+0.00 pts` | INDOOR DOME • Zero Weather Drag (0.0 pt) |
 
 ## Direct Use-Case Presets (16 Live Apify & MCP Tasks)
 
