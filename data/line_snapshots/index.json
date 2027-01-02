@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "generated_at_utc": "2027-01-01T23:55:48.631657+00:00",
+  "generated_at_utc": "2027-01-02T14:11:03.669400+00:00",
   "snapshot_count": 23,
   "games": [
     {
@@ -410,12 +410,13 @@
       "kickoff_utc": "2027-01-02T21:30:00+00:00",
       "spotlight_reason": "Saturday Standalone",
       "slot_label": "Saturday",
-      "latest_checkpoint": "open",
-      "latest_captured_at_utc": "2027-01-01T23:55:48.631657+00:00",
-      "snapshot_count": 1,
-      "quote_count": 508,
+      "latest_checkpoint": "mid",
+      "latest_captured_at_utc": "2027-01-02T14:11:03.669400+00:00",
+      "snapshot_count": 2,
+      "quote_count": 533,
       "checkpoints": [
-        "open"
+        "open",
+        "mid"
       ]
     },
     {
