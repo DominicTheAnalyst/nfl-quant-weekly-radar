@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "generated_at_utc": "2027-01-02T14:11:03.669400+00:00",
-  "snapshot_count": 23,
+  "generated_at_utc": "2027-01-02T19:31:19.118783+00:00",
+  "snapshot_count": 24,
   "games": [
     {
       "game_id": "2026_14_MIN_NE",
@@ -429,10 +429,29 @@
       "kickoff_utc": "2027-01-03T01:00:00+00:00",
       "spotlight_reason": "Saturday Standalone",
       "slot_label": "Saturday",
+      "latest_checkpoint": "mid",
+      "latest_captured_at_utc": "2027-01-02T19:31:19.118783+00:00",
+      "snapshot_count": 2,
+      "quote_count": 492,
+      "checkpoints": [
+        "open",
+        "mid"
+      ]
+    },
+    {
+      "game_id": "2026_17_DET_CHI",
+      "file": "2026_17_DET_CHI.json",
+      "season": 2026,
+      "week": 17,
+      "away_team": "DET",
+      "home_team": "CHI",
+      "kickoff_utc": "2027-01-03T21:25:00+00:00",
+      "spotlight_reason": "Sunday Game of the Week",
+      "slot_label": "GOTW",
       "latest_checkpoint": "open",
-      "latest_captured_at_utc": "2027-01-01T23:55:48.631657+00:00",
+      "latest_captured_at_utc": "2027-01-02T19:31:19.118783+00:00",
       "snapshot_count": 1,
-      "quote_count": 498,
+      "quote_count": 448,
       "checkpoints": [
         "open"
       ]
